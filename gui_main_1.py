@@ -10,6 +10,7 @@ import hashlib
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import QAbstractItemView
 from PyQt5.QtWidgets import *
 from PyQt5.QtGui import *
 from PyQt5.QtCore import *
@@ -19,6 +20,8 @@ import base64
 import requests   # if not already imported
 # Import helper modules
 import config
+import image_display
+import trailer_player
 from workers import ImageFetchWorker, ScrapeBatchWorker
 from dialogs import MultiEditDialog, EditDialog
 from widgets import AspectRatioWidget, ClickableImageViewer, HighlightDelegate, CheckableComboBox
@@ -35,7 +38,7 @@ import scraping
 import import_export
 from import_export import (
     import_csv, import_excel, import_txt,
-    save_to_json, load_from_json,
+    database_exists, save_to_json, load_from_json,
     save_to_sqlite, load_from_sqlite,
     merge_imported_rows,
     export_games_to_pdf, export_games_to_html
@@ -180,9 +183,9 @@ class GameManager(QMainWindow):
         self._manual_match_in_progress = False
 
         # Load default database if configured and exists (after all UI is built)
-        if config.DEFAULT_DATABASE and os.path.exists(os.path.join(config.BASE_DIR, config.DEFAULT_DATABASE) if not os.path.isabs(config.DEFAULT_DATABASE) else config.DEFAULT_DATABASE):
+        if config.DEFAULT_DATABASE and database_exists(os.path.join(config.BASE_DIR, config.DEFAULT_DATABASE) if not os.path.isabs(config.DEFAULT_DATABASE) else config.DEFAULT_DATABASE):
             self._load_database_from_path(config.DEFAULT_DATABASE)
-        elif config.AUTO_SAVE and config.AUTO_SAVE_PATH and os.path.exists(os.path.join(config.BASE_DIR, config.AUTO_SAVE_PATH) if not os.path.isabs(config.AUTO_SAVE_PATH) else config.AUTO_SAVE_PATH):
+        elif config.AUTO_SAVE and config.AUTO_SAVE_PATH and database_exists(os.path.join(config.BASE_DIR, config.AUTO_SAVE_PATH) if not os.path.isabs(config.AUTO_SAVE_PATH) else config.AUTO_SAVE_PATH):
             self._load_database_from_path(config.AUTO_SAVE_PATH)
 
         QCoreApplication.instance().aboutToQuit.connect(self._shutdown_workers)
@@ -396,6 +399,9 @@ class GameManager(QMainWindow):
 
     def _setup_table_view(self):
         self.table = QTableView()
+        # Double-click opens the editor instead of editing inside the cell
+        self.table.doubleClicked.connect(lambda _index: self.edit_selected_game())
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setModel(self.proxy)
         self.table.setSortingEnabled(True)
         self.table.setAlternatingRowColors(False)
@@ -775,56 +781,14 @@ class GameManager(QMainWindow):
 
     
     def _load_cover_for_game(self, game):
-        """Fetch Steam cover art asynchronously using ImageDisplayManager."""
-        app_id = game.get("app_id", "")
-        if not app_id or not str(app_id).strip():
-            # No Steam ID – hide cover
-            self.details_cover.clear()
-            self.details_cover.setVisible(False)
-            return
-
-        steam_url = f"https://steamcdn-a.akamaihd.net/steam/apps/{app_id}/header.jpg"
-        print(f"[CoverArt] Fetching Steam cover: {steam_url}")
-
-        # 1. Check cache directly (cover_type='steam')
-        cache_path = resolve_cover_art_cache_path(game, cover_type='steam')
-        if cache_path and cache_path.exists() and cache_path.stat().st_size > 0:
-            pixmap = QPixmap(str(cache_path))
-            if not pixmap.isNull():
-                print("[CoverArt] Loaded from cache.")
-                self._set_cover_pixmap(pixmap)
-                return
-            else:
-                print("[CoverArt] Cache file exists but QPixmap load failed.")
-
-        # 2. Not cached – download asynchronously
-        print("[CoverArt] Not cached, downloading asynchronously...")
-        def on_cover_ready(url, pixmap, movie, index):
-            if pixmap and not pixmap.isNull():
-                print(f"[CoverArt] Downloaded cover: {url}")
+        def show(pixmap):
+            if pixmap:
                 self._set_cover_pixmap(pixmap)
             else:
-                print("[CoverArt] Download failed.")
                 self.details_cover.clear()
                 self.details_cover.setVisible(False)
-
-        # Ensure we have a cover_fetcher
-        if not hasattr(self, 'cover_fetcher'):
-            self.cover_fetcher = ImageDisplayManager(self)
-
-        # Use a temporary viewer (the fetcher expects one)
-        temp_viewer = ClickableImageViewer()
-        temp_viewer.hide()
-        self.cover_fetcher.viewer = temp_viewer
-
-        # Start the download with cover_type='steam' and respect AUTO_CACHE
-        self.cover_fetcher.fetch_and_display_images(
-            row_index=0,               # dummy
-            urls=[steam_url],
-            on_image_ready=on_cover_ready,
-            cover_type='steam',        # save as steam_coverart.*
-            save_to_cache=config.AUTO_CACHE
-        )
+        self.details_cover.clear()
+        image_display.load_cover(self, game, show)
 
     def _set_cover_pixmap(self, pixmap):
         if pixmap.isNull():
@@ -1628,11 +1592,7 @@ class GameManager(QMainWindow):
         # Ensure we still call image_display.fetch_and_display_images and trailer_player
 
         # Image display (unchanged)
-        image_urls = []
-        if game.get("cover_url"):
-            image_urls.append(game["cover_url"])
-        screens = game.get("screenshots") or []
-        image_urls.extend(screens[:config.MAX_IMAGES_TO_DISPLAY])
+        image_urls = image_display.screenshot_urls(game)
         self.image_display.fetch_and_display_images(source_row, image_urls)
 
         # Trailer player (unchanged)
@@ -1654,12 +1614,7 @@ class GameManager(QMainWindow):
             if row is None or row < 0 or row >= len(self.games):
                 return ""
             game = self.games[row]
-        trailer_url = game.get("trailer_webm") or ""
-        if not trailer_url:
-            micros = game.get("microtrailers") or []
-            if micros and isinstance(micros, list) and len(micros):
-                trailer_url = micros[0]
-        return trailer_url
+        return trailer_player.trailer_url(game)
 
     def _open_trailer_in_browser(self):
         trailer_url = self._get_current_trailer_url()
@@ -1674,39 +1629,14 @@ class GameManager(QMainWindow):
             self.status.setText("Opened trailer URL in browser")
 
     def _open_media_viewer(self, media_type=None):
-        """Open the same fullscreen media viewer (ScreenshotViewerDialog)
-        used by the details panel, pre-loaded with the current game's
-        trailer and screenshots. By default starts at the image currently
-        shown; pass media_type="video" to start on the trailer instead."""
         row = getattr(self, "_current_details_row", None)
         if row is None or row < 0 or row >= len(self.games):
             return
         game = self.games[row]
-
-        media_items = []
-        trailer_url = self._get_current_trailer_url(game)
-        if trailer_url:
-            media_items.append({"type": "video", "url": trailer_url})
-
-        for item in getattr(self.image_display, "_image_items", []):
-            media_items.append({
-                "type": "image",
-                "url": item.get("url"),
-                "pixmap": item.get("pixmap"),
-            })
-
-        if not media_items:
-            return
-
-        if media_type == "video" and trailer_url:
-            start_index = 0
-        else:
-            cur_img_idx = getattr(self.image_display, "_current_image_index", 0)
-            start_index = cur_img_idx + (1 if trailer_url else 0)
-        start_index = max(0, min(start_index, len(media_items) - 1))
-
-        dialog = ScreenshotViewerDialog(self, media_items, start_index)
-        dialog.exec_()
+        start = 0
+        if media_type != "video":
+            start = self.image_display._current_image_index + bool(trailer_player.trailer_url(game))
+        image_display.open_viewer(self, game, {i["url"]: i.get("pixmap") for i in self.image_display._image_items}, start)
 
     # ----------------------------------------------------------------------
     # Search and filter

@@ -98,6 +98,8 @@ class ScrapeCoordinator:
         self._pending_manual_matches = {}
         self._active_match_dialogs = []
         self._pending_rows = list(rows_to_process)
+        # Remember the game objects themselves: row numbers change on delete/reload
+        self._targets = {i: games[i] for i in rows_to_process}
         self._active_workers = []
         # Show progress bar
         self.parent.progress_bar.setVisible(True)
@@ -106,6 +108,11 @@ class ScrapeCoordinator:
         # Start workers
         for _ in range(min(MAX_CONCURRENT_SCRAPES, len(self._pending_rows))):
             self._start_next_worker()
+
+    def _current_row(self, key):
+        """Where the game is now, or None if it was deleted or reloaded."""
+        target = self._targets.get(key)
+        return next((i for i, g in enumerate(self.parent.games) if g is target), None)
 
     def _start_next_worker(self):
         if self._cancel_flag or self.parent._cancel_current_scrape:
@@ -117,7 +124,11 @@ class ScrapeCoordinator:
                 self._finish_scraping()
             return
         row_index = self._pending_rows.pop(0)
-        game = self.parent.games[row_index]
+        game = self._targets[row_index]
+        if self._current_row(row_index) is None:
+            self._scrape_stats["failed"] += 1
+            self._start_next_worker()
+            return
         title = game.get("title") or game.get("original_title") or f"Game {row_index}"
         processed = self._scrape_stats["successful"] + self._scrape_stats["failed"] + self._scrape_stats["manual_needed"]
         self.parent.status.setText(f"Scraping: {title} ({processed+1}/{self._scrape_stats['total']})")
@@ -146,14 +157,15 @@ class ScrapeCoordinator:
             if "__candidates__" in result:
                 self._scrape_stats["manual_needed"] += 1
                 self._pending_manual_matches[row_index] = {
-                    "game": self.parent.games[row_index] if row_index < len(self.parent.games) else None,
+                    "game": self._targets[row_index],
                     "candidates": result["__candidates__"],
                     "processed": False
                 }
             elif result:
                 try:
-                    if row_index < len(self.parent.games):
-                        merge_and_apply_metadata(self.parent.games, self.parent.model, row_index, result, self.parent)
+                    row = self._current_row(row_index)
+                    if row is not None:
+                        merge_and_apply_metadata(self.parent.games, self.parent.model, row, result, self.parent)
                         self._scrape_stats["successful"] += 1
                         self.parent.mark_dirty()
                     else:
@@ -193,7 +205,7 @@ class ScrapeCoordinator:
             QTimer.singleShot(0, self._process_pending_manual_matches)
             return
         game = match_info["game"]
-        if game is None:
+        if game is None or self._current_row(row_index) is None:
             del self._pending_manual_matches[row_index]
             QTimer.singleShot(0, self._process_pending_manual_matches)
             return
@@ -226,8 +238,9 @@ class ScrapeCoordinator:
                         fetch_pcgw_save=False,
                         steam_app_id=selected_app_id
                     ) or {}
-                    if meta and "__candidates__" not in meta:
-                        merge_and_apply_metadata(self.parent.games, self.parent.model, row_index, meta, self.parent)
+                    row = self._current_row(row_index)
+                    if row is not None and meta and "__candidates__" not in meta:
+                        merge_and_apply_metadata(self.parent.games, self.parent.model, row, meta, self.parent)
                         self._scrape_stats["successful"] += 1
                         self.parent.mark_dirty()
                     else:

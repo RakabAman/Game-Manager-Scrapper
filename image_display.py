@@ -1,4 +1,4 @@
-from PyQt5.QtCore import QThread, QTimer, QCoreApplication, Qt, QUrl, QBuffer, QByteArray
+from PyQt5.QtCore import QThread, QTimer, QCoreApplication, Qt, QUrl, QBuffer, QByteArray, QObject, pyqtSlot
 from PyQt5.QtGui import QPixmap, QMovie, QStandardItem, QDesktopServices, QKeyEvent
 from PyQt5.QtWidgets import QDialog, QStackedWidget, QPushButton, QLabel, QHBoxLayout, QWidget
 from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
@@ -14,6 +14,7 @@ from cache_utils import (
 )
 from widgets import ClickableImageViewer, AspectRatioWidget
 import config
+from trailer_player import trailer_url, trailer_source, video_html
 import hashlib
 import requests   # optional, for synchronous fallback
 from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings
@@ -25,6 +26,25 @@ def _normalize_url(url: str) -> str:
         url = 'https://' + url[7:]
     return url
     
+# ---------------------------------------------------------------- what to show
+def screenshot_urls(game):
+    shots = game.get("screenshots") or []
+    if isinstance(shots, str):
+        shots = [s.strip() for s in shots.split(",") if s.strip()]
+    return list(shots)[:config.MAX_IMAGES_TO_DISPLAY]
+
+
+def cover_sources(game):
+    """[(type, url)] in the order set by the cover art preference."""
+    app_id = str(game.get("app_id") or "").strip()
+    steam = game.get("cover_url") or (
+        f"https://steamcdn-a.akamaihd.net/steam/apps/{app_id}/header.jpg" if app_id.isdigit() else "")
+    found = {"steam": steam, "igdb": game.get("igdb_cover_art") or ""}
+    first = "igdb" if str(config.COVER_ART_PREFERENCE).lower() == "igdb" else "steam"
+    order = (first, "steam" if first == "igdb" else "igdb")
+    return [(t, "https:" + u if u.startswith("//") else u) for t in order for u in [found[t]] if u]
+
+
 class ImageDisplayManager:
     def __init__(self, parent_window, viewer=None):
         self.parent = parent_window
@@ -82,13 +102,6 @@ class ImageDisplayManager:
         cover_url = game.get("cover_url", "")
         if cover_url and cover_url.startswith("//"):
             cover_url = "https:" + cover_url
-
-        if not cover_url:
-            igdb_cover = game.get("igdb_cover_art")
-            if igdb_cover:
-                cover_url = igdb_cover
-                if cover_url not in urls:
-                    urls.insert(0, cover_url)
 
         urls_to_process = []
         if cover_url and cover_url in urls:
@@ -635,56 +648,14 @@ class ScreenshotViewerDialog(QDialog):
             url = item.get("url", "")
             if url:
                 # Build the same HTML as TrailerPlayerManager (looping, muted, autoplay)
-                html = self._build_video_html(url)
-                self.video_view.setHtml(html, QUrl("about:blank"))
+                source, base_url = trailer_source(item.get("game"), url)
+                self.video_view.setHtml(video_html(source), base_url)
             else:
                 self.video_view.setHtml("<body style='background:#111;color:#ccc;text-align:center;padding-top:40%;'>No video source</body>")
 
         self.update_buttons()
 
-    def _build_video_html(self, src: str) -> str:
-        """Generate HTML with a looping video, just like TrailerPlayerManager."""
-        # If it's not a remote URL, treat as local file
-        if not src.startswith(("http://", "https://")):
-            src = QUrl.fromLocalFile(src).toString()
-        safe_src = src.replace("'", "\\'")
-        return f"""
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="utf-8">
-            <style>
-                html, body {{
-                    margin: 0;
-                    padding: 0;
-                    width: 100%;
-                    height: 100%;
-                    background-color: #111;
-                    overflow: hidden;
-                }}
-                video {{
-                    display: block;
-                    width: 100%;
-                    height: 100%;
-                    object-fit: contain;
-                    background-color: #111;
-                }}
-            </style>
-        </head>
-        <body>
-            <video id="player" src="{safe_src}" autoplay loop muted playsinline></video>
-            <script>
-                var video = document.getElementById('player');
-                video.onerror = function() {{
-                    var msg = document.createElement('div');
-                    msg.style.cssText = 'position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); color:#ccc; font-size:16px; text-align:center;';
-                    msg.innerText = '⚠ Video failed to load. Click the ▶ button to open in your browser.';
-                    document.body.appendChild(msg);
-                }};
-            </script>
-        </body>
-        </html>
-        """
+
 
     def _on_image_fetched(self, pixmap):
         if pixmap and not pixmap.isNull():
@@ -722,3 +693,74 @@ class ScreenshotViewerDialog(QDialog):
     def closeEvent(self, event):
         # No media player to stop – the web view will be destroyed
         super().closeEvent(event)
+
+
+# ---------------------------------------------------------------- cover art
+class _CoverRequest(QObject):
+    """Tries each cover source in turn: cache first, then download."""
+
+    def __init__(self, window, game, on_ready):
+        super().__init__(window)
+        self.game, self.on_ready = game, on_ready
+        self.sources = cover_sources(game)
+
+    def next(self):
+        if not self.sources:
+            return self.finish(None)
+        kind, url = self.sources.pop(0)
+        path = resolve_cover_art_cache_path(self.game, cover_type=kind)
+        if path and path.exists():
+            pixmap = QPixmap(str(path))
+            if not pixmap.isNull():
+                return self.finish(pixmap)
+        self.thread = QThread(self)
+        self.worker = ImageFetchWorker(0, url, self.game,
+                                       save_to_cache=config.AUTO_CACHE, cover_type=kind)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.finished.connect(self.downloaded)
+        self.worker.error.connect(self.failed)
+        self.thread.start()
+
+    def stop_thread(self):
+        self.thread.quit()
+        self.thread.wait()
+
+    @pyqtSlot(int, str, str, bytes)
+    def downloaded(self, _row, _url, _rel_path, data):
+        self.stop_thread()
+        pixmap = QPixmap()
+        if pixmap.loadFromData(data):
+            self.finish(pixmap)
+        else:
+            self.next()
+
+    @pyqtSlot(int, str, str)
+    def failed(self, _row, _url, _error):
+        self.stop_thread()
+        self.next()
+
+    def finish(self, pixmap):
+        # Ignore the answer if another game has been selected meanwhile
+        if self.parent()._cover_request is self:
+            self.on_ready(pixmap)
+
+
+def load_cover(window, game, on_ready):
+    """Calls on_ready(pixmap), or on_ready(None) if there is no cover."""
+    window._cover_request = _CoverRequest(window, game, on_ready)
+    window._cover_request.next()
+
+
+# ---------------------------------------------------------------- fullscreen viewer
+def open_viewer(window, game, pixmaps=None, start=0):
+    """start counts the trailer (if any) as item 0."""
+    pixmaps = pixmaps or {}
+    items = []
+    if trailer_url(game):
+        items.append({"type": "video", "url": trailer_url(game), "game": game})
+    for url in screenshot_urls(game):
+        url = "https:" + url if url.startswith("//") else url
+        items.append({"type": "image", "url": url, "pixmap": pixmaps.get(url)})
+    if items:
+        ScreenshotViewerDialog(window, items, max(0, min(start, len(items) - 1))).exec_()

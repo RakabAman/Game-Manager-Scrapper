@@ -85,15 +85,14 @@ class MetadataFetcher(QThread):
             if self.source == 'igdb':
                 igdb_id = self.candidate.get('id') or self.candidate.get('igdb_id')
                 title = self.candidate.get('name') or self.candidate.get('title')
-                # Only fetch if ID is numeric and not obviously dummy (e.g., 12345)
-                if igdb_id and str(igdb_id).isdigit() and int(igdb_id) > 10000:
+                if igdb_id and str(igdb_id).isdigit():
                     result = scraping.igdb_scraper(title, igdb_id=igdb_id, auto_accept_score=0)
                     if result and '__error__' not in result and '__candidates__' not in result:
                         self.metadata_ready.emit(result, 'igdb')
                         return
             else:  # steam
                 steam_id = self.candidate.get('steam_id') or self.candidate.get('id') or self.candidate.get('steam_app_id')
-                if steam_id and str(steam_id).isdigit() and int(steam_id) > 10000:
+                if steam_id and str(steam_id).isdigit():
                     result = scraping.get_store_metadata(steam_id, self.candidate.get('name', ''))
                     if result and result.get('title'):
                         self.metadata_ready.emit(result, 'steam')
@@ -692,57 +691,42 @@ class MatchDialog(QDialog):
             # Clear Steam ID when searching IGDB by ID (mutual exclusive)
            # self.manual_steam_id.clear()
             
-            # Try to get IGDB data by ID
+            if not igdb_id.isdigit():
+                self.status_label.setText("IGDB ID must be a number")
+                QMessageBox.information(self, "Lookup", "An IGDB ID is a number, e.g. 119171.")
+                return
+
+            # Ask IGDB for exactly this ID. The title is unused when an ID is given;
+            # the ID check below also rejects the title-search fallback.
             candidate_data = None
-            
-            # Try to use the scraping module's functions based on what's available
-            try:
-                # Option 1: Check if there's a direct ID lookup function
-                if hasattr(scraping, 'get_game_by_igdb_id'):
-                    result = scraping.get_game_by_igdb_id(igdb_id)
-                    if result and not result.get("__error__"):
-                        candidate_data = result
-                
-                # Option 2: Try the standard igdb_scraper function
-                if not candidate_data and hasattr(scraping, 'igdb_scraper'):
-                    # Use a descriptive title to trigger a search
-                    result = scraping.igdb_scraper(f"id:{igdb_id}", auto_accept_score=0)
-                    if "__error__" not in result:
-                        # Check if it's a single result or multiple candidates
-                        if "__candidates__" in result:
-                            # Search for our ID in candidates
-                            for cand in result["__candidates__"]:
-                                cand_id = str(cand.get("id") or cand.get("igdb_id") or "")
-                                if cand_id == igdb_id:
-                                    candidate_data = cand
-                                    break
-                        else:
-                            # Single result
-                            result_id = str(result.get("id") or result.get("igdb_id") or "")
-                            if result_id == igdb_id:
-                                candidate_data = result
-                
-                # Option 3: Try to fetch from IGDB API directly (fallback)
-                if not candidate_data:
-                    # This is a direct API call that might work if you have IGDB API access
-                    candidate_data = self._fetch_igdb_data_directly(igdb_id)
-                    
-            except Exception as e:
-                print(f"Error in IGDB lookup: {e}")
-            
-            # If we still don't have data, create minimal candidate
-            if not candidate_data:
+            result = scraping.igdb_scraper("IGDB ID lookup", auto_accept_score=0, igdb_id=igdb_id)
+            if (result and "__error__" not in result and "__candidates__" not in result
+                    and str(result.get("igdb_id")) == igdb_id):
                 candidate_data = {
                     "id": igdb_id,
                     "igdb_id": igdb_id,
-                    "name": f"IGDB Game ID: {igdb_id}",
+                    "name": result.get("title") or f"IGDB game {igdb_id}",
                     "score": 100,
-                    "source": "igdb_manual_id_only",
-                    "description": "Could not fetch metadata. The game may not exist or the scraping module doesn't support direct ID lookups.",
-                    "genres": "Unknown",
-                    "developer": "Unknown"
+                    "source": "igdb",
+                    "rating_display": result.get("rating_display", ""),
+                    "genres": result.get("genres", ""),
+                    "developer": result.get("developer", ""),
+                    "publisher": result.get("publisher", ""),
+                    "cover_url": result.get("igdb_cover_art") or result.get("cover_url", ""),
+                    "description": result.get("description", ""),
+                    "release_date": result.get("release_date", ""),
+                    "_full_metadata": result,   # the preview needs no second request
                 }
-            
+
+            if not candidate_data:
+                self.igdb_list.clear()
+                self.status_label.setText(f"No IGDB game found with ID {igdb_id}")
+                QMessageBox.information(
+                    self, "Lookup",
+                    f"No IGDB game was found with ID {igdb_id}.\n"
+                    "Check the number, or that IGDB can be reached (see Settings).")
+                return
+
             # Print scraped metadata to console
             print("\n=== IGDB ID Scraped Metadata ===")
             print(f"IGDB ID: {igdb_id}")
@@ -771,26 +755,6 @@ class MatchDialog(QDialog):
             self.setCursor(old_cursor)
             QCoreApplication.processEvents()
     
-    def _fetch_igdb_data_directly(self, igdb_id):
-        """Fallback method to try direct IGDB API call."""
-        try:
-            # You would need to have IGDB API credentials set up for this
-            # This is just a template - you'd need to implement actual API call
-            print(f"[INFO] Attempting direct IGDB API call for ID: {igdb_id}")
-            
-            # Example structure (you'd need to implement the actual API call):
-            # headers = {'Client-ID': 'your_client_id', 'Authorization': 'Bearer your_token'}
-            # response = requests.post('https://api.igdb.com/v4/games', 
-            #                         headers=headers,
-            #                         data=f'fields name,summary,cover.url,genres.name,developers.name; where id = {igdb_id};')
-            
-            # For now, return None to indicate we can't fetch directly
-            return None
-            
-        except Exception as e:
-            print(f"Direct IGDB API call failed: {e}")
-            return None
-
     def search_steam_by_title(self):
         """Search Steam by game title."""
         if not HAVE_SCRAPING:
@@ -1201,30 +1165,54 @@ class MatchDialog(QDialog):
                 res['steam_title'] = candidate.get('name')
         
         # IDs: manual input takes precedence over candidate
-        if manual_igdb_id and manual_igdb_id != "N/A":
-            res['igdb_id'] = manual_igdb_id
-        elif candidate and candidate.get('id'):
-            res['igdb_id'] = candidate.get('id')
-        elif candidate and candidate.get('igdb_id'):
-            res['igdb_id'] = candidate.get('igdb_id')
-        else:
-            res['igdb_id'] = "N/A"
-        
-        if manual_steam_id and manual_steam_id != "N/A":
-            res['steam_id'] = manual_steam_id
-            res['app_id'] = manual_steam_id
-        elif candidate and candidate.get('steam_id'):
-            res['steam_id'] = candidate.get('steam_id')
-            res['app_id'] = candidate.get('steam_id')
-        elif candidate and candidate.get('steam_app_id'):
-            res['steam_id'] = candidate.get('steam_app_id')
-            res['app_id'] = candidate.get('steam_app_id')
-        elif candidate and candidate.get('app_id'):
-            res['steam_id'] = candidate.get('app_id')
-            res['app_id'] = candidate.get('app_id')
-        else:
-            res['steam_id'] = "N/A"
-            res['app_id'] = "N/A"
+        # ---------------------------------------------------------------
+        # IDs — source-aware, and never emit the placeholder "N/A"
+        # ---------------------------------------------------------------
+        cand_source = (candidate.get('source') or '').lower() if candidate else ''
+
+        def _clean_id(val):
+            """Turn 'N/A', '', 'None', None into None; else stripped string."""
+            if val is None:
+                return None
+            s = str(val).strip()
+            if not s or s.upper() == "N/A":
+                return None
+            return s
+
+        # --- IGDB ID ---
+        res['igdb_id'] = None
+        manual_igdb_clean = _clean_id(manual_igdb_id)
+        if manual_igdb_clean:
+            res['igdb_id'] = manual_igdb_clean
+        elif candidate:
+            # candidate['id'] is only an IGDB ID when the candidate is IGDB-sourced
+            if 'igdb' in cand_source:
+                res['igdb_id'] = _clean_id(
+                    candidate.get('id') or candidate.get('igdb_id')
+                )
+            else:
+                res['igdb_id'] = _clean_id(candidate.get('igdb_id'))
+
+        # --- Steam ID / app_id ---
+        res['steam_id'] = None
+        res['app_id']   = None
+        manual_steam_clean = _clean_id(manual_steam_id)
+        if manual_steam_clean:
+            res['steam_id'] = manual_steam_clean
+            res['app_id']   = manual_steam_clean
+        elif candidate:
+            steam_val = (
+                candidate.get('steam_id')
+                or candidate.get('steam_app_id')
+                or candidate.get('app_id')
+            )
+            # only fall back to candidate['id'] for Steam if the source IS Steam
+            if not steam_val and 'steam' in cand_source:
+                steam_val = candidate.get('id')
+            steam_val = _clean_id(steam_val)
+            if steam_val:
+                res['steam_id'] = steam_val
+                res['app_id']   = steam_val
         
         # Additional metadata from candidate (genres, developer, etc.)
         if candidate:
@@ -1236,6 +1224,7 @@ class MatchDialog(QDialog):
         if 'genres' not in res or not res['genres']:
             res['genres'] = "N/A"
         
+        # Debug output
         # Debug output
         print("\n=== SELECTED GAME OUTPUT ===")
         print(f"Manual Title (final): {res['title']}")

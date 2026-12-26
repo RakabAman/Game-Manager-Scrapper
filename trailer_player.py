@@ -3,9 +3,42 @@
 
 import config
 from PyQt5.QtCore import QUrl
-from PyQt5.QtWidgets import QVBoxLayout, QLabel
+from PyQt5.QtWidgets import QVBoxLayout
 from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings
-from PyQt5.QtCore import Qt
+
+
+# ---------------------------------------------------------------- shared trailer rules
+def trailer_url(game):
+    url = game.get("trailer_webm") or ""
+    if not url:
+        micros = game.get("microtrailers") or []
+        if isinstance(micros, list) and micros:
+            url = micros[0]
+    return url
+
+
+# ---------------------------------------------------------------- video
+def trailer_source(game, url):
+    """(source, base_url): the cached file if present, else the given URL."""
+    rel_path = (game or {}).get("microtrailer_cache_path")
+    if rel_path:
+        path = config.SCRIPT_DIR / rel_path
+        if path.exists():
+            return (QUrl.fromLocalFile(str(path)).toString(),
+                    QUrl.fromLocalFile(str(path.parent) + "/"))
+    return url, QUrl("about:blank")
+
+
+def video_html(src):
+    safe_src = src.replace('"', "%22")
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html, body {{ margin:0; padding:0; width:100%; height:100%; background:#111; overflow:hidden; }}
+video {{ display:block; width:100%; height:100%; object-fit:contain; }}
+p {{ position:absolute; top:40%; width:100%; text-align:center; color:#ccc; font-family:sans-serif; }}
+</style></head><body>
+<video src="{safe_src}" autoplay loop muted playsinline
+ onerror="document.body.insertAdjacentHTML('beforeend','<p>Video failed to load</p>')"></video>
+</body></html>"""
 
 
 class TrailerPlayerManager:
@@ -45,68 +78,14 @@ class TrailerPlayerManager:
             print(f"[TRAILER] {msg}")
 
     def play_trailer_media(self, url: str, game: dict = None):
-        final_source = None
-        base_url = QUrl("about:blank")  # default
-
-        if game is not None:
-            rel_path = game.get("microtrailer_cache_path")
-            if rel_path:
-                abs_path = config.SCRIPT_DIR / rel_path
-                if abs_path.exists():
-                    final_source = QUrl.fromLocalFile(str(abs_path)).toString()
-                    base_url = QUrl.fromLocalFile(str(abs_path.parent))   # <-- set base to the folder
-                    self._set_status("🎬 Playing from cache")
-        
-        if not final_source and url:
-            final_source = url
-            self._set_status("🌐 Streaming from network")
-
-        if not final_source:
+        source, base_url = trailer_source(game, url)
+        if not source:
             self._show_unavailable("No trailer URL available.")
             return
+        self._set_status("🎬 Playing from cache" if source != url else "🌐 Streaming from network")
+        self.web_view.setHtml(video_html(source), base_url)
 
-        html = self._build_video_html(final_source)
-        self.web_view.setHtml(html, base_url)   # <-- pass base_url
 
-    def _build_video_html(self, src: str) -> str:
-        safe_src = src.replace("'", "\\'")
-        return f"""
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="utf-8">
-            <style>
-                html, body {{
-                    margin: 0;
-                    padding: 0;
-                    width: 100%;
-                    height: 100%;
-                    background-color: #111;
-                    overflow: hidden;
-                }}
-                video {{
-                    display: block;
-                    width: 100%;
-                    height: 100%;
-                    object-fit: contain;
-                    background-color: #111;
-                }}
-            </style>
-        </head>
-        <body>
-            <video id="player" src="{safe_src}" autoplay loop muted playsinline></video>
-            <script>
-                var video = document.getElementById('player');
-                video.onerror = function() {{
-                    var msg = document.createElement('div');
-                    msg.style.cssText = 'position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); color:#ccc; font-size:16px; text-align:center;';
-                    msg.innerText = '⚠ Video failed to load. Click the ▶ button to open in your browser.';
-                    document.body.appendChild(msg);
-                }};
-            </script>
-        </body>
-        </html>
-        """
 
     def _show_unavailable(self, message: str):
         html = f"""

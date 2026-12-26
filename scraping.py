@@ -62,6 +62,7 @@ IGDB_ACCESS_TOKEN = _use_fallback(cfg_access_token, _FALLBACK_ACCESS_TOKEN)
 
 _IGDB_TOKEN_CACHE = {"access_token": None, "expires_at": 0}
 _MAX_TOKEN_REFRESH = 2
+_REJECTED_TOKENS = set()
 
 # -------------------------
 # Helper functions
@@ -363,7 +364,8 @@ def _fetch_igdb_token_via_twitch() -> str:
 
 
 def _get_igdb_token() -> str:
-    if IGDB_ACCESS_TOKEN and IGDB_ACCESS_TOKEN != _FALLBACK_ACCESS_TOKEN:
+    if (IGDB_ACCESS_TOKEN and IGDB_ACCESS_TOKEN != _FALLBACK_ACCESS_TOKEN
+            and IGDB_ACCESS_TOKEN not in _REJECTED_TOKENS):
         # User provided a custom token (not the fallback) – use it directly
         return IGDB_ACCESS_TOKEN
     return _fetch_igdb_token_via_twitch()
@@ -392,6 +394,7 @@ def _igdb_query(endpoint: str, query: str, timeout: float = 10.0) -> Optional[Li
             elif r.status_code == 401:
                 print(f"[SCRAPE] IGDB token expired (attempt {attempt+1}/{_MAX_TOKEN_REFRESH+1}), refreshing...")
                 # Invalidate the cached token
+                _REJECTED_TOKENS.add(token)
                 _IGDB_TOKEN_CACHE["access_token"] = None
                 _IGDB_TOKEN_CACHE["expires_at"] = 0
                 continue
@@ -771,15 +774,37 @@ def scrape_igdb_then_steam(
     fetch_pcgw_save: bool = False,
     steam_app_id: Optional[str] = None
 ) -> Dict[str, Any]:
+
+    # --- NEW: normalise placeholder values coming from any caller ---
+    def _clean_id(val):
+        if val is None:
+            return None
+        s = str(val).strip()
+        if not s or s.upper() == "N/A":
+            return None
+        return s
+
+    igdb_id      = _clean_id(igdb_id)
+    steam_app_id = _clean_id(steam_app_id)
+    # ----------------------------------------------------------------
+
     print(f"[SCRAPE] scrape_igdb_then_steam called: igdb_id={igdb_id}, title='{title}', steam_app_id={steam_app_id}")
+
     primary_metadata = {}
     try:
         primary_metadata = primary_scraper_func(title, auto_accept_score=auto_accept_score, igdb_id=igdb_id) or {}
     except Exception as e:
         print(f"[SCRAPE] Error getting IGDB primary metadata: {e}")
         primary_metadata = {"__error__": f"IGDB error: {str(e)}"}
+
     if "__candidates__" in primary_metadata or "__error__" in primary_metadata:
-        return primary_metadata
+        # --- NEW: if the user explicitly picked a Steam AppID, don't bail. ---
+        if not steam_app_id:
+            return primary_metadata
+        print(f"[SCRAPE] IGDB returned candidates/error, but an explicit Steam "
+              f"AppID ({steam_app_id}) was supplied — continuing with Steam.")
+        primary_metadata = {}
+
     steam_metadata = {}
     steam_app_id_to_use = None
     if steam_app_id:

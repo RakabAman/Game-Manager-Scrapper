@@ -10,6 +10,7 @@ import hashlib
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import QAbstractItemView
 from PyQt5.QtWidgets import *
 from PyQt5.QtGui import *
 from PyQt5.QtCore import *
@@ -39,7 +40,7 @@ import scraping
 import import_export
 from import_export import (
     import_csv, import_excel, import_txt,
-    save_to_json, load_from_json,
+    database_exists, save_to_json, load_from_json,
     save_to_sqlite, load_from_sqlite,
     merge_imported_rows,
     export_games_to_pdf, export_games_to_html
@@ -176,9 +177,9 @@ class GameManager(QMainWindow):
         self._manual_match_in_progress = False
 
         # Load default database if configured and exists
-        if config.DEFAULT_DATABASE and os.path.exists(os.path.join(config.BASE_DIR, config.DEFAULT_DATABASE) if not os.path.isabs(config.DEFAULT_DATABASE) else config.DEFAULT_DATABASE):
+        if config.DEFAULT_DATABASE and database_exists(os.path.join(config.BASE_DIR, config.DEFAULT_DATABASE) if not os.path.isabs(config.DEFAULT_DATABASE) else config.DEFAULT_DATABASE):
             self._load_database_from_path(config.DEFAULT_DATABASE)
-        elif config.AUTO_SAVE and config.AUTO_SAVE_PATH and os.path.exists(os.path.join(config.BASE_DIR, config.AUTO_SAVE_PATH) if not os.path.isabs(config.AUTO_SAVE_PATH) else config.AUTO_SAVE_PATH):
+        elif config.AUTO_SAVE and config.AUTO_SAVE_PATH and database_exists(os.path.join(config.BASE_DIR, config.AUTO_SAVE_PATH) if not os.path.isabs(config.AUTO_SAVE_PATH) else config.AUTO_SAVE_PATH):
             self._load_database_from_path(config.AUTO_SAVE_PATH)
 
         QCoreApplication.instance().aboutToQuit.connect(self._shutdown_workers)
@@ -194,9 +195,9 @@ class GameManager(QMainWindow):
     def scrape_btn(self):
         return self.sidebar.btn_scrape
 
-    # ADD THIS ↓
     @property
     def cancel_scrape_btn(self):
+        # Shared helpers (scrape_helper, drive_scanner) expect this name.
         return self.sidebar.btn_cancel
 
     def _apply_table_font(self):
@@ -344,6 +345,9 @@ class GameManager(QMainWindow):
 
     def _setup_table_view(self):
         self.table = QTableView()
+        # Double-click opens the editor instead of editing inside the cell
+        self.table.doubleClicked.connect(lambda _index: self.edit_selected_game())
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setModel(self.proxy)
         self.table.setSortingEnabled(True)
         self.table.setAlternatingRowColors(False)
@@ -525,12 +529,6 @@ class GameManager(QMainWindow):
         self.sidebar.btn_export.clicked.connect(self.export_to_pdf_dialog)
         self.sidebar.btn_scrape.clicked.connect(lambda: self.scrape_all(92))
         self.sidebar.btn_download.clicked.connect(self.download_all_screenshots)
-        self.sidebar.btn_test.clicked.connect(self.test_scrape_single)
-        self.sidebar.btn_scan.clicked.connect(self.scan_drive_for_games)
-        self.sidebar.btn_sanitize.clicked.connect(self.sanitize_selected_rows)
-        self.sidebar.btn_multi.clicked.connect(self.multi_edit_selected)
-        self.sidebar.btn_settings.clicked.connect(self._open_settings)
-        self.sidebar.btn_help.clicked.connect(self._show_about_dialog)
         self.sidebar.btn_cancel.clicked.connect(self.force_cancel_operation)
 
         # Search box
@@ -1206,7 +1204,7 @@ class GameManager(QMainWindow):
         Toggle the sidebar and schedule geometry repairs around the
         animation so nested splitters always settle correctly.
         """
-        expanded = self.sidebar.width() > 0
+        expanded = self.sidebar.expanded
 
         self.sidebar.set_expanded(not expanded)
 
@@ -1291,35 +1289,17 @@ class GameManager(QMainWindow):
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.MouseButtonPress:
-            clicked_widget = QApplication.widgetAt(event.globalPos())
-            pos = event.globalPos()
+            # Only clicks on this window (not on dialogs or popup menus)
+            if isinstance(obj, QWidget) and obj.window() is self:
+                def inside(*widgets):
+                    return any(obj is w or w.isAncestorOf(obj) for w in widgets)
 
-            if self.sidebar.width() > 0:
-                is_sidebar = (
-                    self.sidebar.geometry().contains(pos) or
-                    (clicked_widget and (
-                        self.sidebar.isAncestorOf(clicked_widget) or
-                        clicked_widget is self.sidebar or
-                        self.header.menu_btn.isAncestorOf(clicked_widget) or
-                        clicked_widget is self.header.menu_btn
-                    ))
-                )
-                if not is_sidebar:
+                # The press repeats on parent widgets, so collapse, never toggle
+                if self.sidebar.expanded and obj is not self and not inside(self.sidebar, self.header.menu_btn):
                     self._toggle_sidebar()
-
-            if self._search_filters_expanded:
-                is_overlay = (
-                    self.search_filter_overlay.geometry().contains(pos) or
-                    (clicked_widget and (
-                        self.search_filter_overlay.isAncestorOf(clicked_widget) or
-                        clicked_widget is self.search_filter_overlay or
-                        self.search_toggle_btn.isAncestorOf(clicked_widget) or
-                        clicked_widget is self.search_toggle_btn
-                    ))
-                )
-                if not is_overlay:
+                if (self._search_filters_expanded and obj is not self
+                        and not inside(self.search_filter_overlay, self.search_toggle_btn)):
                     self.search_toggle_btn.click()
-
             return False
         return super().eventFilter(obj, event)
 
@@ -1759,7 +1739,7 @@ class GameManager(QMainWindow):
         self._clear_all_filters()
 
     def _collapse_all(self):
-        if self.sidebar.width() > 0:
+        if self.sidebar.expanded:
             self._toggle_sidebar()
         if self._search_filters_expanded:
             self.search_toggle_btn.click()
@@ -2578,7 +2558,7 @@ class GameManager(QMainWindow):
                 path
             )
 
-        if not os.path.exists(path):
+        if not database_exists(path):
             return False
 
         ext = os.path.splitext(path)[1].lower()

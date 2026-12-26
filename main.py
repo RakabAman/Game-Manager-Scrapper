@@ -1,9 +1,13 @@
 import os
 import sys
 import ctypes
-from PyQt5.QtWidgets import QApplication
+from datetime import datetime
+import threading
+import traceback
+import faulthandler
+from PyQt5.QtWidgets import QApplication, QMessageBox
 from PyQt5.QtGui import QIcon
-from PyQt5.QtCore import Qt, QCoreApplication
+from PyQt5.QtCore import Qt, QCoreApplication, QThread
 import config
 
 # Choose the GUI module based on config (1=original, 2=claude, 3=deep)
@@ -41,6 +45,33 @@ def setup_cache():
     os.makedirs(cache_dir, exist_ok=True)
     return cache_dir
 
+_dialog_open = False
+
+
+def install_crash_handler(log_file):
+    faulthandler.enable(log_file)  # also records hard (native) crashes
+
+    def handle(exc_type, exc, tb):
+        global _dialog_open
+        details = "".join(traceback.format_exception(exc_type, exc, tb))
+        log_file.write(f"\n[CRASH {datetime.now():%Y-%m-%d %H:%M:%S}]\n{details}")
+        log_file.flush()
+        app = QApplication.instance()
+        # Dialogs are only safe on the GUI thread, and only one at a time
+        if app is None or QThread.currentThread() != app.thread() or _dialog_open:
+            return
+        _dialog_open = True
+        try:
+            box = QMessageBox(QMessageBox.Critical, "Unexpected error",
+                              f"{exc_type.__name__}: {exc}\n\nDetails were saved to:\n{log_file.name}")
+            box.setDetailedText(details)
+            box.exec_()
+        finally:
+            _dialog_open = False
+
+    sys.excepthook = handle
+    threading.excepthook = lambda a: handle(a.exc_type, a.exc_value, a.exc_traceback)
+
 def setup_logging_and_console():
     base_dir = get_base_dir()
     log_dir = os.path.join(base_dir, "logs")
@@ -61,7 +92,15 @@ def setup_logging_and_console():
             for f in self.files:
                 f.flush()
 
-    log_file = open(log_path, "w", encoding="utf-8")
+    # Keep earlier sessions; start a new file once it passes 2 MB
+    if os.path.exists(log_path) and os.path.getsize(log_path) > 2 * 1024 * 1024:
+        try:
+            os.replace(log_path, log_path + ".old")
+        except OSError:
+            pass
+    log_file = open(log_path, "a", encoding="utf-8")
+    log_file.write(f"\n===== Started {datetime.now():%Y-%m-%d %H:%M:%S} =====\n")
+    install_crash_handler(log_file)
 
     if show_console and getattr(sys, 'frozen', False):
         # No console exists yet in a console=False build — create one on demand

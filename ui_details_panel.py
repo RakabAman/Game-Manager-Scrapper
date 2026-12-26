@@ -11,6 +11,10 @@ from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
 from PyQt5.QtMultimediaWidgets import QVideoWidget
 
 import config
+import image_display
+import trailer_player
+from types import SimpleNamespace
+from trailer_player import TrailerPlayerManager
 from widgets import ClickableImageViewer, ClickableVideoWidget
 from cache_utils import resolve_cover_art_cache_path
 from image_display import ImageDisplayManager
@@ -323,57 +327,15 @@ class ModernDetailsPanel(QWidget):
         if not config.SHOW_THUMBNAILS_IN_DETAILS:
             self.cover_label.hide()
             return
-
         self.cover_label.show()
+        self.cover_label.clear()
 
-        # Only use IGDB cover art
-        cover_url = game.get("igdb_cover_art")
-        if not cover_url:
-            print("[COVER DEBUG] No IGDB cover art found for this game.")
-            self._set_cover_placeholder()
-            return
-
-        print(f"[COVER DEBUG] Using IGDB cover art: {cover_url}")
-
-        # Try to load from cache
-        try:
-            # Pass the IGDB URL explicitly to look for the dedicated file
-            cover_path = resolve_cover_art_cache_path(game, cover_url=cover_url)
-            if cover_path and cover_path.exists():
-                pixmap = QPixmap(str(cover_path))
-                if not pixmap.isNull():
-                    print(f"[COVER DEBUG] Loaded from cache: {cover_path}")
-                    self._set_cover_pixmap(pixmap)
-                    return
-                else:
-                    print(f"[COVER DEBUG] Cache file exists but pixmap is null: {cover_path}")
-            else:
-                print(f"[COVER DEBUG] Cache file not found for {cover_url}")
-        except Exception as e:
-            print(f"[COVER DEBUG] Error accessing cache: {e}")
-
-        # Fetch from network
-        print(f"[COVER DEBUG] Fetching IGDB cover from network: {cover_url}")
-        temp_viewer = ClickableImageViewer()
-        temp_viewer.hide()
-        if self.cover_fetcher is None:
-            self.cover_fetcher = ImageDisplayManager(self.main_window, temp_viewer)
-        else:
-            self.cover_fetcher.viewer = temp_viewer
-
-        def cover_callback(url, pixmap, movie, index):
-            if url == cover_url and pixmap and not pixmap.isNull():
-                print(f"[COVER DEBUG] Network fetch succeeded for {url}")
+        def show(pixmap):
+            if pixmap:
                 self._set_cover_pixmap(pixmap)
             else:
-                print(f"[COVER DEBUG] Network fetch failed or empty for {url}")
                 self._set_cover_placeholder()
-
-        self.cover_fetcher.fetch_and_display_images(
-            0, [cover_url],
-            on_image_ready=cover_callback,
-            save_to_cache=config.AUTO_CACHE   # <-- add this
-        )
+        image_display.load_cover(self.main_window, game, show)
 
     def _set_cover_pixmap(self, pixmap):
         if pixmap and not pixmap.isNull():
@@ -490,23 +452,13 @@ class ModernDetailsPanel(QWidget):
             self.media_player.stop()
             self.media_player.setMedia(QMediaContent())
 
-        trailer_url = None
-        if config.GALLERY_SHOW_TRAILER:
-            trailer_url = game.get("trailer_webm") or ""
-            if not trailer_url:
-                micros = game.get("microtrailers") or []
-                if micros and isinstance(micros, list) and len(micros):
-                    trailer_url = micros[0]
+        self._gallery_game = game
+        trailer_url = trailer_player.trailer_url(game) if config.GALLERY_SHOW_TRAILER else ""
 
         items = []
         if trailer_url:
             items.append(("trailer", trailer_url))
-
-        screens = game.get("screenshots") or []
-        if isinstance(screens, str):
-            screens = [s.strip() for s in screens.split(",") if s.strip()]
-        for scr in screens[:config.MAX_IMAGES_TO_DISPLAY]:
-            items.append(("image", scr))
+        items += [("image", url) for url in image_display.screenshot_urls(game)]
 
         while self.gallery_layout.count():
             child = self.gallery_layout.takeAt(0)
@@ -566,25 +518,11 @@ class ModernDetailsPanel(QWidget):
             container_layout.setSpacing(0)
 
             if typ == "trailer":
-                video_widget = QVideoWidget()
-                video_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-                video_widget.setStyleSheet(f"background: {config.VIDEO_WIDGET_BACKGROUND}; border-radius: 6px;")
-                container_layout.addWidget(video_widget)
-
-                if self.media_player is None:
-                    self.media_player = QMediaPlayer(None, QMediaPlayer.VideoSurface)
-                self.media_player.setVideoOutput(video_widget)
-                if url.startswith("http"):
-                    media = QMediaContent(QUrl(url))
-                else:
-                    media = QMediaContent(QUrl.fromLocalFile(url))
-                self.media_player.setMedia(media)
-
-                if not self._trailer_connected:
-                    self.media_player.mediaStatusChanged.connect(self._on_trailer_status_changed)
-                    self._trailer_connected = True
-                self.media_player.play()
-                container.video_widget = video_widget
+                host = QWidget()  # the player needs a widget without a layout
+                container_layout.addWidget(host)
+                player = TrailerPlayerManager(SimpleNamespace(trailer_container=host))
+                player.web_view.setEnabled(False)  # lets clicks reach the container
+                player.play_trailer_media(url, game)
             else:
                 
 # Inside _load_gallery, where placeholder is created:
@@ -650,23 +588,11 @@ class ModernDetailsPanel(QWidget):
         self.gallery_widget.setFixedHeight(gallery_height)
 
     def _open_viewer(self, row_index: int, gallery_index: int):
-        media_items = []
-        for entry in self._gallery_containers:
-            if entry["type"] in ("trailer", "video"):
-                media_items.append({"type": "video", "url": entry["url"]})
-            else:
-                url = entry["url"]
-                pixmap = self._gallery_pixmaps.get(url)
-                media_items.append({"type": "image", "url": url, "pixmap": pixmap})
-
-        if not media_items:
-            return
-
-        if gallery_index < 0 or gallery_index >= len(media_items):
-            gallery_index = 0
-
-        dialog = ScreenshotViewerDialog(self.main_window, media_items, gallery_index)
-        dialog.exec_()
+        game = self._gallery_game
+        # The viewer always lists the trailer first, even if the gallery hides it
+        if not config.GALLERY_SHOW_TRAILER and trailer_player.trailer_url(game):
+            gallery_index += 1
+        image_display.open_viewer(self.main_window, game, self._gallery_pixmaps, gallery_index)
 
     def _on_trailer_status_changed(self, status):
         if status == QMediaPlayer.EndOfMedia and self.media_player:

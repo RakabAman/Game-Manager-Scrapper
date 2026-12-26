@@ -18,6 +18,8 @@ class SidebarWidget(QWidget):
         self.setObjectName("sidebar")
         self.setMinimumWidth(0)
         self.setMaximumWidth(0)          # start collapsed
+        self.expanded = False
+        self.hide()                      # hidden widgets cannot show through
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.apply_theme()  # initial style
 
@@ -29,32 +31,19 @@ class SidebarWidget(QWidget):
         self._add_group_label(layout, "File")
         self.btn_open = self._add_button(layout, "📂 Open DB")
         self.btn_save = self._add_button(layout, "💾 Save DB")
-        self.btn_import = self._add_button(layout, "📥 Import")
+        self.btn_import = self._add_button(layout, "📥 Add Titles")
         self.btn_export = self._add_button(layout, "📤 Export")
         layout.addWidget(self._separator())
 
         # Group: Tools
         self._add_group_label(layout, "Tools")
-        self.btn_scrape = self._add_button(layout, "🔄 Scrape Metadata")
+        self.btn_scrape = self._add_button(layout, "🗲 Scrape Metadata")
         self.btn_download = self._add_button(layout, "⬇ Download Resources")
-        self.btn_test = self._add_button(layout, "🗲 Test Scrape")
-        self.btn_scan = self._add_button(layout, "🗂️ Scan Drive")
         self.btn_cancel = self._add_button(layout, "✕ Cancel")
         self.btn_cancel.setVisible(False)
         self.btn_cancel.setStyleSheet(
             self.btn_cancel.styleSheet() + f"QPushButton {{ color: {config.ACCENT_COLOR}; }}"
         )
-        layout.addWidget(self._separator())
-
-        # Group: Edit
-        self._add_group_label(layout, "Edit")
-        self.btn_sanitize = self._add_button(layout, "🧹 Sanitize")
-        self.btn_multi = self._add_button(layout, "📝 Multi-Edit")
-        layout.addWidget(self._separator())
-
-        # Group: Settings & Help
-        self.btn_settings = self._add_button(layout, "⚙️ Settings")
-        self.btn_help = self._add_button(layout, "❓ Help")
 
         layout.addStretch()
 
@@ -65,13 +54,7 @@ class SidebarWidget(QWidget):
         self.btn_export.clicked.connect(lambda: None)
         self.btn_scrape.clicked.connect(lambda: None)
         self.btn_download.clicked.connect(lambda: None)
-        self.btn_test.clicked.connect(lambda: None)
-        self.btn_scan.clicked.connect(lambda: None)
         self.btn_cancel.clicked.connect(lambda: None)
-        self.btn_sanitize.clicked.connect(lambda: None)
-        self.btn_multi.clicked.connect(lambda: None)
-        self.btn_settings.clicked.connect(lambda: None)
-        self.btn_help.clicked.connect(lambda: None)
 
     def apply_theme(self):
         """Re-apply sidebar and button styles using current config.
@@ -164,6 +147,9 @@ class SidebarWidget(QWidget):
 
     def set_expanded(self, expanded: bool):
         target = 220 if expanded else 0
+        self.expanded = expanded
+        if expanded:
+            self.show()
 
         if hasattr(self, "anim") and self.anim is not None:
             self.anim.stop()
@@ -181,3 +167,5 @@ class SidebarWidget(QWidget):
         self.anim.setEndValue(target)
 
         self.anim.start()
+        if not expanded:
+            self.anim.finished.connect(self.hide)

@@ -10,6 +10,7 @@ import os
 import json
 import csv
 import sqlite3
+import shutil
 import hashlib
 import html
 import webbrowser
@@ -383,7 +384,8 @@ def import_txt(path: str) -> Tuple[List[Dict], Optional[str]]:
 # ----------------------------------------------------------------------
 # JSON functions
 # ----------------------------------------------------------------------
-def save_to_json(path: str, games: List[Dict]) -> Optional[str]:
+def _write_json(path: str, games: List[Dict]) -> Optional[str]:
+    tmp = path + ".tmp"
     try:
         parent = os.path.dirname(path)
         if parent:
@@ -396,13 +398,17 @@ def save_to_json(path: str, games: List[Dict]) -> Optional[str]:
             gg["image_cache_paths"] = list(gg.get("image_cache_paths") or [])
             gg["savegame_location"] = list(gg.get("savegame_location") or [])
             out.append(gg)
-        with open(path, "w", encoding="utf-8") as f:
+        # Write to a temp file, then swap, so a crash cannot leave half a file
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
         return None
     except Exception as e:
         return str(e)
 
-def load_from_json(path: str) -> Tuple[List[Dict], Optional[str]]:
+def _read_json(path: str) -> Tuple[List[Dict], Optional[str]]:
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -428,81 +434,155 @@ def load_from_json(path: str) -> Tuple[List[Dict], Optional[str]]:
 
 # ----------------------------------------------------------------------
 # SQLite functions
+# SQLite is the main database, JSON is the redundant copy.
+# Each game is stored whole (as JSON text) so that no field is lost.
 # ----------------------------------------------------------------------
-def save_to_sqlite(db_path: str, games: List[Dict]) -> Optional[str]:
+# One column per field. Text and numbers are stored as they are; lists, flags
+# and other types are stored as JSON in a BLOB so they load back unchanged.
+SNAPSHOTS_TO_KEEP = 10
+SNAPSHOT_EVERY_SECONDS = 600
+
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+def _encode(value):
+    if type(value) in (str, int, float):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str).encode("utf-8")
+
+def _decode(value):
+    return json.loads(value.decode("utf-8")) if isinstance(value, bytes) else value
+
+def _read_games(db_path: str) -> Optional[List[Dict]]:
+    """Games from a healthy database, or None if missing, old-format or damaged."""
+    if not os.path.exists(db_path):
+        return None
     try:
         conn = sqlite3.connect(db_path)
-        c = conn.cursor()
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS games (
-                id TEXT PRIMARY KEY,
-                title TEXT,
-                app_id TEXT,
-                igdb_id TEXT,
-                release_date TEXT,
-                developer TEXT,
-                publisher TEXT,
-                genres TEXT,
-                description TEXT,
-                cover_url TEXT,
-                trailer_webm TEXT,
-                screenshots TEXT,
-                image_cache_paths TEXT,
-                shortcut_links TEXT,
-                steam_link TEXT,
-                steamdb_link TEXT,
-                pcgw_link TEXT,
-                igdb_link TEXT,
-                save_location TEXT,
-                savegame_location TEXT,
-                game_drive TEXT,
-                scene_repack TEXT,
-                game_modes TEXT,
-                original_title TEXT,
-                original_title_base TEXT,
-                original_title_version TEXT,
-                original_notes TEXT,
-                patch_version TEXT,
-                player_perspective TEXT,
-                themes TEXT,
-                played INTEGER
-            )
-        """)
-        for g in games:
-            g = _enhance_igdb_images(g)
-            app_id = str(g.get("app_id", "")).strip()
-            igdb_id = str(g.get("igdb_id", "")).strip()
-            gid = app_id if app_id and app_id != "Not Found" else (igdb_id if igdb_id else None)
-            if not gid:
-                gid = hashlib.sha256(json.dumps(g, sort_keys=True).encode("utf-8")).hexdigest()
-            shots_json = json.dumps(g.get("screenshots", []), ensure_ascii=False)
-            cache_json = json.dumps(g.get("image_cache_paths", []), ensure_ascii=False)
-            save_json = json.dumps(g.get("savegame_location", []), ensure_ascii=False)
-            played_int = 1 if g.get("played", False) else 0
-            c.execute("""
-                INSERT OR REPLACE INTO games VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                )
-            """, (
-                gid, g.get("title", ""), app_id, igdb_id, g.get("release_date", ""),
-                g.get("developer", ""), g.get("publisher", ""), g.get("genres", ""),
-                g.get("description", ""), g.get("cover_url", ""), g.get("trailer_webm", ""),
-                shots_json, cache_json, g.get("shortcut_links", ""), g.get("steam_link", ""),
-                g.get("steamdb_link", ""), g.get("pcgw_link", ""), g.get("igdb_link", ""),
-                g.get("save_location", ""), save_json, g.get("game_drive", ""),
-                g.get("scene_repack", ""), g.get("game_modes", ""), g.get("original_title", ""),
-                g.get("original_title_base", ""), g.get("original_title_version", ""),
-                g.get("original_notes", ""), g.get("patch_version", ""),
-                g.get("player_perspective", ""), g.get("themes", ""), played_int
-            ))
-        conn.commit()
-        conn.close()
+        try:
+            if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                return None
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            games = []
+            if "library" in tables:
+                cur = conn.execute("SELECT * FROM library ORDER BY pos")
+                names = [d[0] for d in cur.description]
+                for row in cur:
+                    g = empty_game()
+                    for name, value in zip(names, row):
+                        if name == "extra":
+                            g.update(json.loads(value or "{}"))
+                        elif name != "pos" and value is not None:
+                            g[name] = _decode(value)
+                    games.append(g)
+            elif "games_v2" in tables:   # format of the previous update
+                for (data,) in conn.execute("SELECT data FROM games_v2 ORDER BY pos"):
+                    g = empty_game()
+                    g.update(json.loads(data))
+                    games.append(g)
+            else:
+                return None
+            return games
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[DB] Could not read {db_path}: {e}")
+        return None
+
+def _snapshots(db_path: str) -> List[Path]:
+    """Backup copies of this database, newest first."""
+    p = Path(db_path)
+    pattern = re.compile(re.escape(p.stem) + r"-\d{8}-\d{6}-\d{6}\.db$")
+    return sorted((f for f in (p.parent / "backups").glob("*.db") if pattern.match(f.name)),
+                  key=lambda f: f.name, reverse=True)
+
+def _snapshot(db_path: str, new_count: int) -> None:
+    """Keep a dated copy of the database before it is overwritten."""
+    old = _read_games(db_path)
+    if not old:
+        return
+    existing = _snapshots(db_path)
+    recent = existing and datetime.now().timestamp() - existing[0].stat().st_mtime < SNAPSHOT_EVERY_SECONDS
+    if recent and new_count >= len(old):
+        return  # games being removed always gets a fresh copy
+    p = Path(db_path)
+    folder = p.parent / "backups"
+    folder.mkdir(exist_ok=True)
+    source = sqlite3.connect(db_path)
+    target = sqlite3.connect(str(folder / f"{p.stem}-{datetime.now():%Y%m%d-%H%M%S-%f}.db"))
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+    for extra in _snapshots(db_path)[SNAPSHOTS_TO_KEEP:]:
+        extra.unlink()
+
+def _set_aside_if_damaged(db_path: str) -> None:
+    """A damaged file cannot be written to, so rename it and start a new one."""
+    if not os.path.exists(db_path):
+        return
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            healthy = conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        finally:
+            conn.close()
+    except sqlite3.OperationalError:
+        return  # locked or busy, not damaged
+    except sqlite3.DatabaseError:
+        healthy = False
+    if not healthy:
+        os.replace(db_path, f"{db_path}.corrupt-{datetime.now():%Y%m%d-%H%M%S}")
+
+def _write_sqlite(db_path: str, games: List[Dict]) -> Optional[str]:
+    try:
+        parent = os.path.dirname(db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        _set_aside_if_damaged(db_path)
+        try:
+            _snapshot(db_path, len(games))
+        except Exception as e:
+            print(f"[DB] Snapshot failed: {e}")
+        fields = [k for k in empty_game() if k not in ("pos", "extra")]
+        columns = ", ".join(_q(f) for f in fields)
+        marks = ", ".join("?" * (len(fields) + 2))
+        rows = [[i] + [_encode(g[f]) if f in g else None for f in fields]
+                + [json.dumps({k: v for k, v in g.items() if k not in fields},
+                              ensure_ascii=False, default=str)]
+                for i, g in enumerate(games)]
+        conn = sqlite3.connect(db_path)
+        try:
+            with conn:  # one transaction: all or nothing
+                conn.execute("BEGIN")
+                conn.execute("DROP TABLE IF EXISTS library")
+                conn.execute(f"CREATE TABLE library (pos INTEGER PRIMARY KEY, {columns}, extra TEXT)")
+                conn.executemany(f"INSERT INTO library VALUES ({marks})", rows)
+                conn.execute("DROP TABLE IF EXISTS games_v2")
+        finally:
+            conn.close()
         return None
     except Exception as e:
         return str(e)
 
-def load_from_sqlite(db_path: str) -> Tuple[List[Dict], Optional[str]]:
+def _tell_user(message: str) -> None:
+    print(f"[DB] {message}")
+    from PyQt5.QtWidgets import QApplication, QMessageBox
+    if QApplication.instance():
+        QMessageBox.warning(None, "Database recovered", message)
+
+def _recover(db_path: str) -> Optional[List[Dict]]:
+    """Games from the newest healthy snapshot."""
+    for snap in _snapshots(db_path):
+        games = _read_games(str(snap))
+        if games is not None:
+            _tell_user(f"The database could not be read. Loaded the backup {snap.name} instead. "
+                       "Recent changes may be missing.")
+            return games
+    return None
+
+def _read_sqlite_legacy(db_path: str) -> Tuple[List[Dict], Optional[str]]:
     try:
         conn = sqlite3.connect(db_path)
         c = conn.cursor()
@@ -549,6 +629,77 @@ def load_from_sqlite(db_path: str) -> Tuple[List[Dict], Optional[str]]:
         return games, None
     except Exception as e:
         return [], str(e)
+
+# ----------------------------------------------------------------------
+# Public save / load (used by all GUIs)
+# ----------------------------------------------------------------------
+def _pair(path: str) -> Tuple[str, str]:
+    """(sqlite_path, json_path) for a database path of either type."""
+    stem, ext = os.path.splitext(path)
+    db = path if ext.lower() in (".db", ".sqlite") else stem + ".db"
+    js = path if ext.lower() == ".json" else stem + ".json"
+    return db, js
+
+def database_exists(path: str) -> bool:
+    """True if either the SQLite or the JSON copy is there."""
+    db, js = _pair(str(path))
+    return os.path.exists(db) or os.path.exists(js) or bool(_snapshots(db))
+
+def _save_both(path: str, games: List[Dict]) -> Optional[str]:
+    db, js = _pair(path)
+    other = db if path == js else js
+    try:
+        if os.path.exists(other):
+            shutil.copy2(other, other + ".backup")
+    except OSError as e:
+        print(f"[DB] Backup of {other} failed: {e}")
+    json_err = _write_json(js, games)
+    db_err = _write_sqlite(db, games)   # written last, so it is the newest
+    for err in (json_err, db_err):
+        if err:
+            print(f"[DB] Save problem: {err}")
+    return db_err or json_err
+
+def save_to_json(path: str, games: List[Dict]) -> Optional[str]:
+    return _save_both(path, games)
+
+def save_to_sqlite(db_path: str, games: List[Dict]) -> Optional[str]:
+    return _save_both(db_path, games)
+
+def load_from_sqlite(db_path: str) -> Tuple[List[Dict], Optional[str]]:
+    games = _read_games(db_path)
+    if games is not None:
+        return games, None
+    old, old_err = (_read_sqlite_legacy(db_path) if os.path.exists(db_path)
+                    else ([], "Database file is missing"))
+    if not old_err:
+        return old, None
+    games = _recover(db_path)
+    if games is not None:
+        return games, None
+    js = _pair(db_path)[1]
+    if os.path.exists(js):
+        _tell_user(f"The database could not be read. Loaded {os.path.basename(js)} instead.")
+        return _read_json(js)
+    return [], old_err
+
+def load_from_json(path: str) -> Tuple[List[Dict], Optional[str]]:
+    db = _pair(path)[0]
+    # Prefer SQLite, unless the JSON was changed after it (e.g. edited by hand)
+    stale = (os.path.exists(path) and os.path.exists(db)
+             and os.path.getmtime(path) > os.path.getmtime(db) + 2)
+    if not stale:
+        games = _read_games(db)
+        if games is not None:
+            return games, None
+    games, err = (_read_json(path) if os.path.exists(path)
+                  else ([], "JSON file is missing"))
+    if not err:
+        return games, None
+    backup = _read_games(db)
+    if backup is None:
+        backup = _recover(db)
+    return (backup, None) if backup is not None else (games, err)
 
 # ----------------------------------------------------------------------
 # Cache functions
