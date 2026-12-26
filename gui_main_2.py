@@ -2100,7 +2100,7 @@ class GameManager(QMainWindow):
                 self.details_cover.clear()
                 self.details_cover.setVisible(False)
         self.details_cover.clear()
-        image_display.load_cover(self, game, show)
+        image_display.load_cover(self, game, show, "steam")
 
     def _set_cover_pixmap(self, pixmap):
         if pixmap.isNull():

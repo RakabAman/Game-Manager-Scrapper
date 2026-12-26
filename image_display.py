@@ -34,15 +34,14 @@ def screenshot_urls(game):
     return list(shots)[:config.MAX_IMAGES_TO_DISPLAY]
 
 
-def cover_sources(game):
-    """[(type, url)] in the order set by the cover art preference."""
+def cover_url_for(game, source):
+    """The cover address for one source. Each UI decides its own source:
+    GUI 1 and 2 use "steam", GUI 3 uses "igdb"."""
+    if source == "igdb":
+        url = game.get("igdb_cover_art") or ""
+        return "https:" + url if url.startswith("//") else url
     app_id = str(game.get("app_id") or "").strip()
-    steam = game.get("cover_url") or (
-        f"https://steamcdn-a.akamaihd.net/steam/apps/{app_id}/header.jpg" if app_id.isdigit() else "")
-    found = {"steam": steam, "igdb": game.get("igdb_cover_art") or ""}
-    first = "igdb" if str(config.COVER_ART_PREFERENCE).lower() == "igdb" else "steam"
-    order = (first, "steam" if first == "igdb" else "igdb")
-    return [(t, "https:" + u if u.startswith("//") else u) for t in order for u in [found[t]] if u]
+    return f"https://steamcdn-a.akamaihd.net/steam/apps/{app_id}/header.jpg" if app_id else ""
 
 
 class ImageDisplayManager:
@@ -699,16 +698,17 @@ class ScreenshotViewerDialog(QDialog):
 class _CoverRequest(QObject):
     """Tries each cover source in turn: cache first, then download."""
 
-    def __init__(self, window, game, on_ready):
+    def __init__(self, window, game, on_ready, source):
         super().__init__(window)
-        self.game, self.on_ready = game, on_ready
-        self.sources = cover_sources(game)
+        self.game, self.on_ready, self.source = game, on_ready, source
 
-    def next(self):
-        if not self.sources:
+    def start(self):
+        kind, url = self.source, cover_url_for(self.game, self.source)
+        if not url:
             return self.finish(None)
-        kind, url = self.sources.pop(0)
         path = resolve_cover_art_cache_path(self.game, cover_type=kind)
+        if not path and kind == "igdb":   # covers cached by older versions
+            path = resolve_cover_art_cache_path(self.game, cover_url=url)
         if path and path.exists():
             pixmap = QPixmap(str(path))
             if not pixmap.isNull():
@@ -730,15 +730,12 @@ class _CoverRequest(QObject):
     def downloaded(self, _row, _url, _rel_path, data):
         self.stop_thread()
         pixmap = QPixmap()
-        if pixmap.loadFromData(data):
-            self.finish(pixmap)
-        else:
-            self.next()
+        self.finish(pixmap if pixmap.loadFromData(data) else None)
 
     @pyqtSlot(int, str, str)
     def failed(self, _row, _url, _error):
         self.stop_thread()
-        self.next()
+        self.finish(None)
 
     def finish(self, pixmap):
         # Ignore the answer if another game has been selected meanwhile
@@ -746,10 +743,10 @@ class _CoverRequest(QObject):
             self.on_ready(pixmap)
 
 
-def load_cover(window, game, on_ready):
-    """Calls on_ready(pixmap), or on_ready(None) if there is no cover."""
-    window._cover_request = _CoverRequest(window, game, on_ready)
-    window._cover_request.next()
+def load_cover(window, game, on_ready, source):
+    """source is "steam" or "igdb". Calls on_ready(pixmap), or on_ready(None)."""
+    window._cover_request = _CoverRequest(window, game, on_ready, source)
+    window._cover_request.start()
 
 
 # ---------------------------------------------------------------- fullscreen viewer

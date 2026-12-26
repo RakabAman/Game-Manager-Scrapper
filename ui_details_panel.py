@@ -335,7 +335,7 @@ class ModernDetailsPanel(QWidget):
                 self._set_cover_pixmap(pixmap)
             else:
                 self._set_cover_placeholder()
-        image_display.load_cover(self.main_window, game, show)
+        image_display.load_cover(self.main_window, game, show, "igdb")
 
     def _set_cover_pixmap(self, pixmap):
         if pixmap and not pixmap.isNull():
