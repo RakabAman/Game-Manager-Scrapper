@@ -11,7 +11,6 @@ A comprehensive, open‑source game library manager with metadata scraping, medi
 ## Table of Contents
 - [Overview](#overview)
 - [Key Features](#key-features)
-- [Screenshots](#screenshots)
 - [Installation](#installation)
 - [Usage](#usage)
 - [Configuration](#configuration)
@@ -35,52 +34,54 @@ Originally built as a personal project, it has evolved into a full‑featured ma
 - **Drive scanning** to import games from folders.
 - **Auto‑save**, backup creation, and extensive customisation.
 
-The entire codebase is written in **Python 3.8+** using **PyQt5** for the GUI, and all modules are contained in a single folder for easy deployment.
+The entire codebase is written in **Python 3.8+** using **PyQt5** for the GUI. The code is organised into `ui`, `core`, `scrape`, `tools` and `tests` folders, with `main.py` as the entry point.
 
 ---
 
 ## Key Features
 
-### 📋 Game Library Management
+### Game Library Management
 - **Add games** by pasting titles, importing CSV/Excel/TXT files, or scanning a drive.
 - **Edit** single or multiple games with an advanced multi‑edit dialog.
 - **Mark** games as played or favourite – rows are coloured accordingly.
 - **Smart duplicate detection** (case‑insensitive, with Unicode normalisation).
 - **Live search** and filtering by genre, drive, or any column.
 
-### 🗲 Metadata Scraping
+### Metadata Scraping
 - Automatically fetches metadata from **IGDB** and **Steam** (title, description, genres, release date, developer, publisher, player perspective, themes, user rating, etc.).
 - Handles zero‑candidate results by opening a **manual match dialog** – you can search, enter IDs, or skip.
 - **Merge strategy**: Steam data is preferred for cover and description; IGDB provides additional fields (IGDB ID, cover art URL, etc.).
 
-### 🖼️ Media & Caching
+### Media & Caching
 - Downloads **cover art**, **screenshots** (up to user‑defined limits), and **micro‑trailers** (GIF/WebM/MP4).
 - Caches all media in a dedicated folder with URL‑based hashing – minimises redundant downloads.
 - **Image viewer** with navigation and click‑to‑open original URL.
 - **Micro‑trailer player** with video/GIF support (muted by default, loop option).
 
-### 📤 Advanced Export (PDF & HTML)
+### Advanced Export (PDF & HTML)
 - **Dynamic columns** – choose exactly which columns to include (Title, Steam ID, IGDB ID, Genres, Description, External Links, Resources, etc.).
 - **Custom headers and column widths** – stored in `config.ini`.
 - **Hyperlinked title** – links to the cover image URL.
 - **Consolidated external links** column (Steam, IGDB, PCGamingWiki, SteamDB) – choose which to show.
-- **Title enrichment** – displays played (✅), favourite (♥), version, and user rating as stars (★).
+- **Title enrichment** – displays played (), favourite (), version, and user rating as stars ().
 - **Row highlighting** – follows the same colour scheme as the main table (favourite, played, duplicate).
 - **PDF page size** – A3 Landscape, A4 Landscape, or Letter Landscape (configurable).
 - **HTML export** – fixed‑width columns, mobile‑responsive with horizontal scroll, and a print button.
 
-### 🗂️ Drive Scanner & Asset Export
+### Drive Scanner & Asset Export
 - **Scan a drive/folder** – imports all subfolders as games, with automatic duplicate detection (case‑insensitive, dash/quote normalisation).
 - **Export assets to game folders** – copies cover art, screenshots, and micro‑trailers into each game’s folder (two modes: match existing folders or create new ones).
 
-### ⚙️ Configuration & Customisation
+### Configuration & Customisation
 - All settings are stored in `config.ini` (auto‑created on first run).
 - **Dynamic reloading** – most settings apply immediately without restarting.
 - **UI colour themes** – customise colours for played, favourite, unplayed, and duplicate rows.
+- **SQLite database** by default, with dated snapshots and recovery; JSON when you choose it.
+- **Three interface styles**, selectable in Settings.
 - **Auto‑save** with user‑definable interval and backup creation.
 - **Export columns** – fully configurable via the Settings dialog.
 
-### 🛡️ Robustness & Usability
+### Robustness & Usability
 - **Batch operations** – scrape, download, sanitise, recache, or delete multiple games at once.
 - **Cancellation** – abort long‑running scrapes or downloads with a single button.
 - **Status bar** with progress bar and live statistics (total, played, remaining, cached, duplicates, unscraped).
@@ -95,38 +96,44 @@ The entire codebase is written in **Python 3.8+** using **PyQt5** for the GUI, a
 - **Python 3.8** or higher
 - **pip** (Python package manager)
 
-### Step‑by‑Step
+### Steps
 
-1. **Clone the repository**
-   git clone https://github.com/RakabAman/Game-Manager-Scrapper.git
-   cd Game-Manager-Scrapper
+```
+git clone https://github.com/RakabAman/Game-Manager-Scrapper.git
+cd Game-Manager-Scrapper
+pip install PyQt5 PyQtWebEngine requests beautifulsoup4 rapidfuzz reportlab fpdf2 pandas openpyxl lxml
+python main.py
+```
 
-Install dependencies
-pip install PyQt5 requests beautifulsoup4 rapidfuzz reportlab pandas openpyxl lxml
-Note: rapidfuzz and reportlab are optional but recommended for better performance and PDF export.
+On first launch a `config.ini` file is created in the main folder. Enter your IGDB Client ID and Client Secret in **Tools → Settings**.
 
-Run the application
+### Building an executable (Windows)
 
-python gui_main.py
-On first launch, a config.ini file will be created in the same folder with default settings.
-
-Building a Standalone Executable
-You can use PyInstaller to create a single executable:
-
+```
 pip install pyinstaller
-pyinstaller --onefile --windowed --icon=icon.ico gui_main.py
-(Ensure icon.ico is present in the same directory.)
+build.bat onefile    (single exe in dist)
+build.bat onedir     (folder in dist\GameManager)
+```
+
+Keep `icon.ico` in the main folder. The build does not include `config.ini`: place yours next to the exe, or enter your keys in Settings.
+
+### Tests
+
+```
+python -m unittest discover -s tests -v
+```
+
+The tests use a temporary copy of the code and a fake network.
+
+---
 
 ## Usage
 
 ### Main Window
-- **Top panel**: Search box, genre/drive filters, and stat cards (clickable to filter).
-- **Table**: Displays all games. Columns can be reordered, resized, or hidden (right‑click the header).
-- **Right panel**: Tabs for **Details** (game info, description, thumbnail, external links) and **Media** (image viewer + micro‑trailer player).
-- **Bottom status bar**: Shows progress and totals.
+Pick GUI 1, 2 or 3 in Settings and restart. All three offer a games table, search and filters, a details view with cover, screenshots and trailer, and progress at the bottom.
 
 ### Menus
-- **File**: Add new games, open/save database, export, exit.
+- **File**: Add new games, open, save, save as, export, exit.
 - **Edit**: Sanitise titles, recache, scrape selected, edit, multi‑edit, toggle played/favourite, set drive, clear save location, delete.
 - **Tools**: Scan drive, export assets, scrape all metadata, download all resources, clear redundant cache, test scrape, settings.
 - **View**: Refresh, show/hide columns.
@@ -136,7 +143,8 @@ pyinstaller --onefile --windowed --icon=icon.ico gui_main.py
 | Action | Shortcut |
 |--------|----------|
 | Open Database | `Ctrl+O` |
-| Save Database | `Ctrl+S` |
+| Save Database (over the open file) | `Ctrl+S` |
+| Save Database As | `Ctrl+Alt+S` |
 | Export | `Ctrl+E` |
 | Add New Game | `Ctrl+N` |
 | Sanitise Selected | `Ctrl+Shift+S` |
@@ -168,9 +176,10 @@ Key sections:
 - **[Table]** – Saved column order and widths (restored on startup).
 - **[DriveScanner]** – Tokens for drive naming and pattern matching.
 - **[AssetExport]** – Custom filenames for artbox and trailer.
-- **[API]** – IGDB credentials, Steam API endpoints, image sizes.
+- **[API]** – IGDB credentials, Steam API endpoints, image sizes, timeouts and retries.
+- **[Database]** – How many snapshots to keep and how often.
 
-> **Important:** IGDB requires a client ID and secret. You can obtain these by registering an application on [IGDB](https://www.igdb.com/api). The app will fall back to hardcoded demo credentials if none are provided (limited functionality).
+> **Important:** IGDB requires a client ID and secret. Get them by registering an application with [IGDB](https://www.igdb.com/api). No keys are built in.
 
 ---
 
@@ -190,9 +199,9 @@ The export system is one of the most powerful features. You can generate **PDF**
 
 ### Export Behaviour
 - **Title column** becomes a hyperlink to the cover image URL (if available).
-- Played (✅) and favourite (♥) symbols are appended to the title.
+- Played and favourite symbols are appended to the title.
 - Version (from `patch_version` or `original_title_version`) is shown in parentheses.
-- User rating is displayed as ★ stars plus the numeric value to one decimal place.
+- User rating is displayed as stars plus the numeric value to one decimal place.
 - **Row background** colours match the main table (favourite → pink, played → green, unplayed → light grey).
 - **HTML export** is mobile‑friendly with a print button; column widths are fixed.
 
@@ -222,16 +231,15 @@ When you initiate a batch scrape (or scrape individual games), the system will:
 
 ---
 
-## Recent Changes (v2.24)
+## Recent Changes (v4.63.0)
 
-- **Manual Match Dialog Title Fix** – The title you enter is now always preserved; candidate names are stored separately.
-- **Configuration Defaults Synchronised** – Default values now match the user’s `config.ini` for a consistent first‑run experience.
-- **Details Panel Thumbnail** – Cover art now appears above the title with minimal gap (configurable via CSS).
-- **Export Improvements** – Fixed HTML column alignment, dynamic columns, hyperlinked title, version/rating display, row highlighting, and customisable page size.
-- **Duplicate Detection** – Improved Unicode normalisation for drive scanning (fixes false duplicates).
-- **Zero‑Candidate Scraping** – MatchDialog now opens even when IGDB returns no results.
+- Save writes over the open database; Save As is new.
+- SQLite is the default; JSON is written only when chosen.
+- No built-in IGDB keys.
+- Fixes for cancelling a scrape, Auto Cache and the auto accept score.
+- New folder layout; start with `main.py`.
 
-For a full history, see the project’s commit log or the `AI progress report.txt` included in the source.
+See the [releases page](https://github.com/RakabAman/Game-Manager-Scrapper/releases) for details.
 
 ---
 
@@ -265,4 +273,4 @@ This project is licensed under the **MIT License** – see the [LICENSE](LICENSE
 
 ---
 
-**Happy gaming organising!** 🎮
+**Happy gaming organising!**
