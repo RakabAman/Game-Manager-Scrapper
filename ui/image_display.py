@@ -4,17 +4,17 @@ from PyQt5.QtWidgets import QDialog, QStackedWidget, QPushButton, QLabel, QHBoxL
 from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
 from PyQt5.QtMultimediaWidgets import QVideoWidget
 from PyQt5.QtCore import QSize             # new, for type hint
-from workers import ImageFetchWorker
-from cache_utils import (
+from scrape.workers import ImageFetchWorker
+from core.cache_utils import (
     _to_relative,
     scan_cache_directory_for_game,
     _game_cache_dir_for_game,
     _save_bytes_to_game_cache,
     resolve_cover_art_cache_path,          # new
 )
-from widgets import ClickableImageViewer, AspectRatioWidget
-import config
-from trailer_player import trailer_url, trailer_source, video_html
+from ui.widgets import ClickableImageViewer, AspectRatioWidget
+from core import config
+from ui.trailer_player import trailer_url, trailer_source, video_html
 import hashlib
 import requests   # optional, for synchronous fallback
 from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings
@@ -68,12 +68,14 @@ class ImageDisplayManager:
     def fetch_and_display_images(self, row_index: int, urls: list,
                                  on_image_ready: callable = None,
                                  cover_type: str = None,
-                                 save_to_cache: bool = True) -> bool:
+                                 save_to_cache: bool = None) -> bool:
         """
         Load images from cache and enqueue missing ones.
         If cover_type is provided, it will be passed to the download worker
         so that the file is saved as {cover_type}_coverart.<ext>.
         """
+        if save_to_cache is None:
+            save_to_cache = config.AUTO_CACHE
         self.download_queue.clear()
         self._image_items = []
         self._current_image_index = 0
@@ -508,7 +510,7 @@ class ImageDisplayManager:
             cover_type = 'igdb'
 
         try:
-            response = requests.get(cover_url, timeout=10)
+            response = requests.get(cover_url, timeout=config.IMAGE_TIMEOUT)
             if response.status_code == 200:
                 rel_path = _save_bytes_to_game_cache(game, cover_url, response.content, cover_type=cover_type)
                 if rel_path:

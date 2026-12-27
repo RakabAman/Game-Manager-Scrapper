@@ -2,35 +2,54 @@
 setlocal
 cd /d "%~dp0"
 
-rem If an earlier build was interrupted, put the original files back first
-if exist build_backup\scraping.py call :restore
+rem Usage:  build.bat                  asks which type
+rem         build.bat onefile|onedir   single exe (main.spec) or folder (main_onedir.spec)
+rem         add "debug" to get a console window that shows start-up errors
+rem The build holds no IGDB keys: they are read from config.ini next to the exe.
+set TYPE=
+set GM_CONSOLE=
+for %%A in (%*) do call :read_option %%A
 
-mkdir build_backup
-copy /y scraping.py build_backup\ >nul
-if errorlevel 1 goto failed
-copy /y config.py build_backup\ >nul
-if errorlevel 1 goto failed
+if defined TYPE goto have_type
+echo Build type?
+echo   F = One file   (single exe, slower start)
+echo   D = One folder (faster start, copy the whole folder)
+choice /c FD /n /m "Choose F or D: "
+if errorlevel 2 goto type_dir
+set TYPE=onefile
+goto have_type
+:type_dir
+set TYPE=onedir
+:have_type
 
-rem Remove the built-in IGDB keys from the copies PyInstaller will read
-py strip_igdb_keys.py scraping.py config.py
-if errorlevel 1 goto failed
-
-py -m PyInstaller --clean main.spec
-if errorlevel 1 goto failed
-
-call :restore
+if /i "%TYPE%"=="onedir" (set SPEC=main_onedir.spec) else (set SPEC=main.spec)
+if /i "%TYPE%"=="onedir" (set OUT=dist\GameManager\GameManager.exe) else (set OUT=dist\GameManager.exe)
+if /i "%TYPE%"=="onedir" (set OUTDIR=dist\GameManager) else (set OUTDIR=dist)
+if not exist "%SPEC%" (
+    echo %SPEC% not found.
+    exit /b 1
+)
 echo.
-echo Build finished. The exe has no built-in IGDB keys; your source files are unchanged.
+echo Building %TYPE% with %SPEC%
+
+py -m PyInstaller --clean --noconfirm %SPEC%
+if errorlevel 1 (
+    echo BUILD FAILED.
+    exit /b 1
+)
+rem theme.ini sits next to the exe, like config.ini
+if exist theme.ini (
+    copy /y theme.ini "%OUTDIR%\" >nul
+    echo Copied theme.ini to %OUTDIR%
+) else (
+    echo theme.ini not found, so it was not copied.
+)
+echo.
+echo Build finished: %OUT%
 exit /b 0
 
-:failed
-call :restore
-echo.
-echo BUILD FAILED. Your source files were restored.
-exit /b 1
-
-:restore
-copy /y build_backup\scraping.py scraping.py >nul
-copy /y build_backup\config.py config.py >nul
-rmdir /s /q build_backup
+:read_option
+if /i "%~1"=="onefile" set TYPE=onefile
+if /i "%~1"=="onedir" set TYPE=onedir
+if /i "%~1"=="debug" set GM_CONSOLE=1
 exit /b 0

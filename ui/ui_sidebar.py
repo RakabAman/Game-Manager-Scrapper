@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (
     QSplitter,
 )
 from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve
-import config
+from core import config
 
 class SidebarWidget(QWidget):
     def __init__(self, parent=None):

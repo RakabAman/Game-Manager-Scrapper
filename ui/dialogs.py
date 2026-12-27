@@ -5,7 +5,7 @@ from PyQt5.QtWidgets import (
     QTabWidget, QCheckBox, QFrame
 )
 from PyQt5.QtCore import Qt
-from config import APP_STYLESHEET
+from core.config import APP_STYLESHEET
 
 class MultiEditDialog(QDialog):
     def __init__(self, parent=None):

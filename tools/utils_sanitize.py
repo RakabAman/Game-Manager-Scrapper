@@ -11,7 +11,7 @@ from typing import List, Dict, Optional
 
 # Try to import config; if not available, create a dummy with defaults
 try:
-    import config
+    from core import config
 except ImportError:
     # Create a simple namespace with defaults
     class _Config:

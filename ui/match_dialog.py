@@ -28,11 +28,11 @@ import argparse
 import time
 import json
 from typing import Dict, List, Optional, Any
-import config
+from core import config
 
 # Use scraping module for all candidate searches
 try:
-    import scraping
+    from scrape import scraping
     HAVE_SCRAPING = True
 except Exception as e:
     print(f"Warning: Could not import scraping module: {e}")
@@ -53,7 +53,7 @@ class ImageLoader(QThread):
             return
         
         try:
-            resp = requests.get(self.url, timeout=5)
+            resp = requests.get(self.url, timeout=config.PREVIEW_TIMEOUT)
             if resp.status_code == 200 and resp.content:
                 pixmap = QPixmap()
                 pixmap.loadFromData(resp.content)

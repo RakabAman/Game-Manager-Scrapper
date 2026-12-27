@@ -10,16 +10,16 @@ from PyQt5.QtGui import QPixmap, QKeyEvent, QDesktopServices
 from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
 from PyQt5.QtMultimediaWidgets import QVideoWidget
 
-import config
-import image_display
-import trailer_player
+from core import config
+from ui import image_display
+from ui import trailer_player
 from types import SimpleNamespace
-from trailer_player import TrailerPlayerManager
-from widgets import ClickableImageViewer, ClickableVideoWidget
-from cache_utils import resolve_cover_art_cache_path
-from image_display import ImageDisplayManager
-from widgets import AspectRatioWidget
-from image_display import ImageDisplayManager, ScreenshotViewerDialog
+from ui.trailer_player import TrailerPlayerManager
+from ui.widgets import ClickableImageViewer, ClickableVideoWidget
+from core.cache_utils import resolve_cover_art_cache_path
+from ui.image_display import ImageDisplayManager
+from ui.widgets import AspectRatioWidget
+from ui.image_display import ImageDisplayManager, ScreenshotViewerDialog
 
 
 class ModernDetailsPanel(QWidget):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # trailer_player.py – Reliable video playback using QWebEngineView (HTML5 video)
 
-import config
+from core import config
 from PyQt5.QtCore import QUrl
 from PyQt5.QtWidgets import QVBoxLayout
 from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings

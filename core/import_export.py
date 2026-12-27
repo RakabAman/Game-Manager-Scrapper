@@ -23,9 +23,9 @@ import re
 import sys
 import subprocess
 import requests
-import config
+from core import config
 import base64
-from cache_utils import _game_cache_dir_for_game, resolve_cover_art_cache_path as _cache_resolve_cover_art_cache_path
+from core.cache_utils import _game_cache_dir_for_game, resolve_cover_art_cache_path as _cache_resolve_cover_art_cache_path
 
 # Suppress warnings
 warnings.filterwarnings('ignore')
@@ -85,7 +85,7 @@ except ImportError:
 
 # Import sanitize helper from your project
 try:
-    from utils_sanitize import sanitize_original_title
+    from tools.utils_sanitize import sanitize_original_title
 except ImportError:
     def sanitize_original_title(s: str) -> dict:
         return {"base_title": s, "version": "", "repack": "", "notes": "", "modes": []}
@@ -434,13 +434,11 @@ def _read_json(path: str) -> Tuple[List[Dict], Optional[str]]:
 
 # ----------------------------------------------------------------------
 # SQLite functions
-# SQLite is the main database, JSON is the redundant copy.
+# SQLite is the main database. JSON is written only when the user picks it.
 # Each game is stored whole (as JSON text) so that no field is lost.
 # ----------------------------------------------------------------------
 # One column per field. Text and numbers are stored as they are; lists, flags
 # and other types are stored as JSON in a BLOB so they load back unchanged.
-SNAPSHOTS_TO_KEEP = 10
-SNAPSHOT_EVERY_SECONDS = 600
 
 def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
@@ -502,7 +500,7 @@ def _snapshot(db_path: str, new_count: int) -> None:
     if not old:
         return
     existing = _snapshots(db_path)
-    recent = existing and datetime.now().timestamp() - existing[0].stat().st_mtime < SNAPSHOT_EVERY_SECONDS
+    recent = existing and datetime.now().timestamp() - existing[0].stat().st_mtime < config.SNAPSHOT_MINUTES * 60
     if recent and new_count >= len(old):
         return  # games being removed always gets a fresh copy
     p = Path(db_path)
@@ -515,7 +513,7 @@ def _snapshot(db_path: str, new_count: int) -> None:
     finally:
         target.close()
         source.close()
-    for extra in _snapshots(db_path)[SNAPSHOTS_TO_KEEP:]:
+    for extra in _snapshots(db_path)[max(1, config.SNAPSHOTS_TO_KEEP):]:
         extra.unlink()
 
 def _set_aside_if_damaged(db_path: str) -> None:
@@ -583,6 +581,7 @@ def _recover(db_path: str) -> Optional[List[Dict]]:
     return None
 
 def _read_sqlite_legacy(db_path: str) -> Tuple[List[Dict], Optional[str]]:
+    conn = None
     try:
         conn = sqlite3.connect(db_path)
         c = conn.cursor()
@@ -596,7 +595,6 @@ def _read_sqlite_legacy(db_path: str) -> Tuple[List[Dict], Optional[str]]:
             FROM games
         """)
         rows = c.fetchall()
-        conn.close()
         games = []
         for r in rows:
             try:
@@ -629,6 +627,10 @@ def _read_sqlite_legacy(db_path: str) -> Tuple[List[Dict], Optional[str]]:
         return games, None
     except Exception as e:
         return [], str(e)
+    finally:
+        # Also on a damaged file: Windows cannot rename it while it is open
+        if conn is not None:
+            conn.close()
 
 # ----------------------------------------------------------------------
 # Public save / load (used by all GUIs)
@@ -641,30 +643,26 @@ def _pair(path: str) -> Tuple[str, str]:
     return db, js
 
 def database_exists(path: str) -> bool:
-    """True if either the SQLite or the JSON copy is there."""
+    """True if a SQLite file, JSON file or snapshot is there."""
     db, js = _pair(str(path))
     return os.path.exists(db) or os.path.exists(js) or bool(_snapshots(db))
 
-def _save_both(path: str, games: List[Dict]) -> Optional[str]:
+def startup_database(path: str) -> Tuple[str, str]:
+    """(file to load, file to save to) for a configured database path.
+    A configured JSON path moves to SQLite; the JSON is only read if it is
+    newer than the .db or there is no .db."""
+    if os.path.splitext(path)[1].lower() in (".db", ".sqlite"):
+        return path, path
     db, js = _pair(path)
-    other = db if path == js else js
-    try:
-        if os.path.exists(other):
-            shutil.copy2(other, other + ".backup")
-    except OSError as e:
-        print(f"[DB] Backup of {other} failed: {e}")
-    json_err = _write_json(js, games)
-    db_err = _write_sqlite(db, games)   # written last, so it is the newest
-    for err in (json_err, db_err):
-        if err:
-            print(f"[DB] Save problem: {err}")
-    return db_err or json_err
+    use_json = os.path.exists(js) and (
+        not os.path.exists(db) or os.path.getmtime(js) > os.path.getmtime(db) + 2)
+    return (js if use_json else db), db
 
 def save_to_json(path: str, games: List[Dict]) -> Optional[str]:
-    return _save_both(path, games)
+    return _write_json(path, games)
 
 def save_to_sqlite(db_path: str, games: List[Dict]) -> Optional[str]:
-    return _save_both(db_path, games)
+    return _write_sqlite(db_path, games)
 
 def load_from_sqlite(db_path: str) -> Tuple[List[Dict], Optional[str]]:
     games = _read_games(db_path)
@@ -684,22 +682,18 @@ def load_from_sqlite(db_path: str) -> Tuple[List[Dict], Optional[str]]:
     return [], old_err
 
 def load_from_json(path: str) -> Tuple[List[Dict], Optional[str]]:
-    db = _pair(path)[0]
-    # Prefer SQLite, unless the JSON was changed after it (e.g. edited by hand)
-    stale = (os.path.exists(path) and os.path.exists(db)
-             and os.path.getmtime(path) > os.path.getmtime(db) + 2)
-    if not stale:
-        games = _read_games(db)
-        if games is not None:
-            return games, None
     games, err = (_read_json(path) if os.path.exists(path)
                   else ([], "JSON file is missing"))
     if not err:
         return games, None
+    db = _pair(path)[0]
     backup = _read_games(db)
     if backup is None:
         backup = _recover(db)
-    return (backup, None) if backup is not None else (games, err)
+    if backup is None:
+        return games, err
+    _tell_user(f"{os.path.basename(path)} could not be read. Loaded the SQLite database instead.")
+    return backup, None
 
 # ----------------------------------------------------------------------
 # Cache functions
@@ -788,7 +782,7 @@ def merge_imported_rows(existing_games: List[Dict], imported_rows: List[Dict], p
 # ----------------------------------------------------------------------
 def _get_pdf_page_size():
     import configparser
-    from config import CONFIG_FILE
+    from core.config import CONFIG_FILE
     from reportlab.lib.pagesizes import A3, A4, letter, landscape
     cfg = configparser.ConfigParser()
     cfg.read(CONFIG_FILE, encoding='utf-8')
@@ -1525,7 +1519,7 @@ def export_file_by_extension(path: str, games: List[Dict], **kwargs) -> Optional
 
 def _get_link_options():
     import configparser
-    from config import CONFIG_FILE
+    from core.config import CONFIG_FILE
     cfg = configparser.ConfigParser()
     cfg.read(CONFIG_FILE, encoding='utf-8')
     return {

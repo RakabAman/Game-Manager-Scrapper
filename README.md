@@ -231,7 +231,7 @@ When you initiate a batch scrape (or scrape individual games), the system will:
 
 ---
 
-## Recent Changes (v4.63.0)
+## Recent Changes (v4.70.25)
 
 - Save writes over the open database; Save As is new.
 - SQLite is the default; JSON is written only when chosen.

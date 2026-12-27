@@ -31,7 +31,7 @@ def get_base_dir() -> Path:
     if getattr(sys, 'frozen', False):
         return Path(sys.executable).resolve().parent
     else:
-        return Path(__file__).resolve().parent
+        return Path(__file__).resolve().parent.parent   # project folder
 
 BASE_DIR = get_base_dir()
 CONFIG_FILE = BASE_DIR / "config.ini"
@@ -75,7 +75,14 @@ DEFAULT_CONFIG = {
         "video_loop_enabled": "true",
         "max_concurrent_downloads": "1",
     },
+    "Database": {
+        "snapshots_to_keep": "10",
+        "snapshot_minutes": "10",
+    },
     "UI": {
+        "gui2_sidebar_width": "200",
+        "gui2_sidebar_collapsed_width": "56",
+        "gui3_sidebar_max_width": "220",
         "primary_color": "#2c3e50",
         "secondary_color": "#3498db",
         "accent_color": "#e74c3c",
@@ -257,6 +264,11 @@ DEFAULT_CONFIG = {
         "trailer_name": "trailer",
     },
     "API": {
+        "image_timeout": "10",
+        "download_timeout": "30",
+        "preview_timeout": "5",
+        "igdb_timeout": "10",
+        "token_retries": "2",
         "steam_search_api": "https://store.steampowered.com/api/storesearch/?term={q}&cc=US&l=en",
         "steam_store_app_url": "https://store.steampowered.com/app/{appid}",
         "steamdb_app_url": "https://steamdb.info/app/{appid}",
@@ -318,6 +330,33 @@ def _load_config():
     return config
 
 _CONFIG = _load_config()
+
+
+def _read_limits():
+    """Timeouts, snapshot and sidebar settings (defaults are in DEFAULT_CONFIG)."""
+    global IMAGE_TIMEOUT, DOWNLOAD_TIMEOUT, PREVIEW_TIMEOUT, IGDB_TIMEOUT, TOKEN_RETRIES
+    global SNAPSHOTS_TO_KEEP, SNAPSHOT_MINUTES
+    global GUI2_SIDEBAR_WIDTH, GUI2_SIDEBAR_COLLAPSED_WIDTH, GUI3_SIDEBAR_MAX_WIDTH
+
+    def number(section, key, kind=int):
+        try:
+            return kind(_CONFIG.get(section, key))
+        except ValueError:   # a typo in config.ini must not stop the app
+            return kind(DEFAULT_CONFIG[section][key])
+
+    IMAGE_TIMEOUT = number("API", "image_timeout", float)
+    DOWNLOAD_TIMEOUT = number("API", "download_timeout", float)
+    PREVIEW_TIMEOUT = number("API", "preview_timeout", float)
+    IGDB_TIMEOUT = number("API", "igdb_timeout", float)
+    TOKEN_RETRIES = number("API", "token_retries")
+    SNAPSHOTS_TO_KEEP = number("Database", "snapshots_to_keep")
+    SNAPSHOT_MINUTES = number("Database", "snapshot_minutes")
+    GUI2_SIDEBAR_WIDTH = number("UI", "gui2_sidebar_width")
+    GUI2_SIDEBAR_COLLAPSED_WIDTH = number("UI", "gui2_sidebar_collapsed_width")
+    GUI3_SIDEBAR_MAX_WIDTH = number("UI", "gui3_sidebar_max_width")
+
+
+_read_limits()
 
 # ----------------------------------------------------------------------
 # Global font scale – must be read before any font size constants
@@ -542,18 +581,14 @@ IGDB_IMAGE_BASE_URL = _CONFIG.get("API", "igdb_image_base_url")
 IGDB_SCREENSHOT_SIZE = _CONFIG.get("API", "igdb_screenshot_size")
 IGDB_COVER_SIZE = _CONFIG.get("API", "igdb_cover_size")
 
-# IGDB credentials
-_IGDB_CLIENT_ID_FALLBACK = "3y74unpwlpblo3nwnx44a9fpm7aug7"
-_IGDB_CLIENT_SECRET_FALLBACK = "t3wrmknntq1ix10wsz761o1uhxxmx0"
-_IGDB_ACCESS_TOKEN_FALLBACK = "yqox9e79jt463xt44dyt85525gwkg2"
-
+# IGDB credentials: only from config.ini (or environment variables)
 _igdb_client_id = _CONFIG.get("API", "igdb_client_id").strip()
 _igdb_client_secret = _CONFIG.get("API", "igdb_client_secret").strip()
 _igdb_access_token = _CONFIG.get("API", "igdb_access_token").strip()
 
-IGDB_CLIENT_ID = os.environ.get("IGDB_CLIENT_ID", _igdb_client_id or _IGDB_CLIENT_ID_FALLBACK)
-IGDB_CLIENT_SECRET = os.environ.get("IGDB_CLIENT_SECRET", _igdb_client_secret or _IGDB_CLIENT_SECRET_FALLBACK)
-IGDB_ACCESS_TOKEN = os.environ.get("IGDB_ACCESS_TOKEN", _igdb_access_token or _IGDB_ACCESS_TOKEN_FALLBACK)
+IGDB_CLIENT_ID = os.environ.get("IGDB_CLIENT_ID", _igdb_client_id)
+IGDB_CLIENT_SECRET = os.environ.get("IGDB_CLIENT_SECRET", _igdb_client_secret)
+IGDB_ACCESS_TOKEN = os.environ.get("IGDB_ACCESS_TOKEN", _igdb_access_token)
 
 # Cache directory
 CACHE_DIR_OVERRIDE = _CONFIG.get("Cache", "cache_dir_override").strip()
@@ -911,7 +946,7 @@ def get_icon_path():
     if getattr(sys, 'frozen', False):
         base = sys._MEIPASS
     else:
-        base = os.path.dirname(os.path.abspath(__file__))
+        base = BASE_DIR
     return os.path.join(base, 'icon.ico')
 
 def apply_application_icon(app):
@@ -1223,9 +1258,11 @@ def reload_config():
     _igdb_client_id = _CONFIG.get("API", "igdb_client_id").strip()
     _igdb_client_secret = _CONFIG.get("API", "igdb_client_secret").strip()
     _igdb_access_token = _CONFIG.get("API", "igdb_access_token").strip()
-    IGDB_CLIENT_ID = os.environ.get("IGDB_CLIENT_ID", _igdb_client_id or _IGDB_CLIENT_ID_FALLBACK)
-    IGDB_CLIENT_SECRET = os.environ.get("IGDB_CLIENT_SECRET", _igdb_client_secret or _IGDB_CLIENT_SECRET_FALLBACK)
-    IGDB_ACCESS_TOKEN = os.environ.get("IGDB_ACCESS_TOKEN", _igdb_access_token or _IGDB_ACCESS_TOKEN_FALLBACK)
+    IGDB_CLIENT_ID = os.environ.get("IGDB_CLIENT_ID", _igdb_client_id)
+    IGDB_CLIENT_SECRET = os.environ.get("IGDB_CLIENT_SECRET", _igdb_client_secret)
+    IGDB_ACCESS_TOKEN = os.environ.get("IGDB_ACCESS_TOKEN", _igdb_access_token)
+
+    _read_limits()
 
     # Cache directory
     override = _CONFIG.get("Cache", "cache_dir_override").strip()

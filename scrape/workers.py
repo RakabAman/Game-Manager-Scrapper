@@ -4,9 +4,10 @@ import requests
 import hashlib
 from pathlib import Path
 from PyQt5.QtCore import QObject, pyqtSignal
-from config import CACHE_MIN_KB, CACHE_MAX_KB
-import scraping
-from cache_utils import _save_bytes_to_game_cache, _game_cache_dir_for_game
+from core.config import CACHE_MIN_KB, CACHE_MAX_KB
+from scrape import scraping
+from core import config
+from core.cache_utils import _save_bytes_to_game_cache, _game_cache_dir_for_game
 
 class ImageFetchWorker(QObject):
     finished = pyqtSignal(int, str, str, bytes)  # row, url, rel_path, data
@@ -23,7 +24,7 @@ class ImageFetchWorker(QObject):
 
     def run(self):
         try:
-            response = requests.get(self.url, timeout=10)
+            response = requests.get(self.url, timeout=config.IMAGE_TIMEOUT)
             if response.status_code == 200:
                 data = response.content
                 
@@ -97,7 +98,7 @@ class ScrapeBatchWorker(QObject):
 
                 try:
                     meta = scraping.scrape_igdb_then_steam(
-                        None, title, auto_accept_score=92, fetch_pcgw_save=False
+                        None, title, auto_accept_score=config.AUTO_ACCEPT_SCORE, fetch_pcgw_save=False
                     ) or {}
                     if meta:
                         if "__candidates__" in meta:

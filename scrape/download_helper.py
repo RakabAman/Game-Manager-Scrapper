@@ -7,8 +7,8 @@ from PyQt5.QtCore import Qt, QCoreApplication, QThread, QObject, pyqtSignal
 from PyQt5.QtWidgets import QMessageBox
 from PyQt5.QtGui import QStandardItem
 
-from cache_utils import _save_bytes_to_game_cache, _game_cache_dir_for_game, _to_relative
-import config
+from core.cache_utils import _save_bytes_to_game_cache, _game_cache_dir_for_game, _to_relative
+from core import config
 
 class GameDownloadWorker(QObject):
     finished = pyqtSignal(int, dict)
@@ -86,7 +86,7 @@ class GameDownloadWorker(QObject):
             if url.startswith("//"):
                 url = "https:" + url
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GameScraper/1.0"}
-            response = requests.get(url, timeout=30, headers=headers)
+            response = requests.get(url, timeout=config.DOWNLOAD_TIMEOUT, headers=headers)
             response.raise_for_status()
             if not response.content:
                 return "failed"
@@ -139,7 +139,7 @@ class GameDownloadWorker(QObject):
                 if url == self.game.get("cover_url"):
                     cover_type = 'steam'
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GameScraper/1.0"}
-                response = requests.get(url, timeout=30, headers=headers)
+                response = requests.get(url, timeout=config.DOWNLOAD_TIMEOUT, headers=headers)
                 response.raise_for_status()
                 if not response.content:
                     failed += 1
@@ -171,7 +171,7 @@ class GameDownloadWorker(QObject):
         return downloaded, failed
 
     def _scan_cache(self):
-        from cache_utils import scan_cache_directory_for_game
+        from core.cache_utils import scan_cache_directory_for_game
         return scan_cache_directory_for_game(self.game)
 
     def _download_microtrailer(self):
@@ -198,7 +198,7 @@ class GameDownloadWorker(QObject):
                 if any(url_hash in Path(p).stem for p in existing if p):
                     return "skipped"
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GameScraper/1.0"}
-                response = requests.get(url, timeout=30, headers=headers)
+                response = requests.get(url, timeout=config.DOWNLOAD_TIMEOUT, headers=headers)
                 response.raise_for_status()
                 if not response.content:
                     continue

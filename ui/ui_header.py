@@ -3,7 +3,7 @@
 
 from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QSizePolicy
 from PyQt5.QtCore import Qt
-import config
+from core import config
 
 class HeaderWidget(QWidget):
     def __init__(self, parent=None):

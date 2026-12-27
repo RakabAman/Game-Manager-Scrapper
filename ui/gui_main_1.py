@@ -15,41 +15,42 @@ from PyQt5.QtWidgets import *
 from PyQt5.QtGui import *
 from PyQt5.QtCore import *
 from PyQt5.QtCore import Qt
-from drive_scanner import _get_drive_selection
+from tools.drive_scanner import _get_drive_selection
 import base64
 import requests   # if not already imported
 # Import helper modules
-import config
-import image_display
-import trailer_player
-from workers import ImageFetchWorker, ScrapeBatchWorker
-from dialogs import MultiEditDialog, EditDialog
-from widgets import AspectRatioWidget, ClickableImageViewer, HighlightDelegate, CheckableComboBox
-from cache_utils import _to_relative, _game_cache_dir_for_game, _save_bytes_to_game_cache, scan_cache_directory_for_game, resolve_cover_art_cache_path
-from download_helper import DownloadManager
-from scrape_helper import ScrapeCoordinator
-from metadata_helper import merge_and_apply_metadata
-from sanitize_helper import sanitize_selected_rows
-from image_display import ImageDisplayManager, ScreenshotViewerDialog
-from trailer_player import TrailerPlayerManager
+from core import config
+from ui import image_display
+from ui import trailer_player
+from scrape.workers import ImageFetchWorker, ScrapeBatchWorker
+from ui.dialogs import MultiEditDialog, EditDialog
+from ui.widgets import AspectRatioWidget, ClickableImageViewer, HighlightDelegate, CheckableComboBox
+from core.cache_utils import _to_relative, _game_cache_dir_for_game, _save_bytes_to_game_cache, scan_cache_directory_for_game, resolve_cover_art_cache_path
+from scrape.download_helper import DownloadManager
+from scrape.scrape_helper import ScrapeCoordinator
+from scrape.metadata_helper import merge_and_apply_metadata
+from tools.sanitize_helper import sanitize_selected_rows
+from ui.image_display import ImageDisplayManager, ScreenshotViewerDialog
+from ui.trailer_player import TrailerPlayerManager
 
 # Existing modules
-import scraping
-import import_export
-from import_export import (
+from scrape import scraping
+from core import import_export
+from core.import_export import (
     import_csv, import_excel, import_txt,
-    database_exists, save_to_json, load_from_json,
+    database_exists, startup_database, save_to_json, load_from_json,
     save_to_sqlite, load_from_sqlite,
     merge_imported_rows,
     export_games_to_pdf, export_games_to_html
 )
-from match_dialog import MatchDialog
-from utils_sanitize import sanitize_original_title
+from ui.match_dialog import MatchDialog
+from ui.gui_common import MainWindowCommon
+from tools.utils_sanitize import sanitize_original_title
 
 import configparser
-from config import CONFIG_FILE
+from core.config import CONFIG_FILE
 
-class GameManager(QMainWindow):
+class GameManager(MainWindowCommon, QMainWindow):
     # Column constants
     COL_TITLE = 0
     COL_VERSION = 1
@@ -199,11 +200,6 @@ class GameManager(QMainWindow):
     # ----------------------------------------------------------------------
     
 
-    def set_cancel_button_visible(self, visible: bool):
-        """Show/hide the cancel button (used by DownloadManager)."""
-        if hasattr(self, 'cancel_scrape_btn'):
-            self.cancel_scrape_btn.setVisible(visible)
-        
     def _setup_data_model(self):
         self.model = QStandardItemModel(0, 32)
 
@@ -396,103 +392,6 @@ class GameManager(QMainWindow):
         self.proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
         self.proxy.setSortCaseSensitivity(Qt.CaseInsensitive)
         self.proxy.setFilterKeyColumn(-1)
-
-    def _setup_table_view(self):
-        self.table = QTableView()
-        # Double-click opens the editor instead of editing inside the cell
-        self.table.doubleClicked.connect(lambda _index: self.edit_selected_game())
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setModel(self.proxy)
-        self.table.setSortingEnabled(True)
-        self.table.setAlternatingRowColors(False)
-        self.table.setSelectionBehavior(QTableView.SelectRows)
-        self.table.setSelectionMode(QTableView.ExtendedSelection)
-        self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.table.customContextMenuRequested.connect(self.open_context_menu)
-        self.table.selectionModel().selectionChanged.connect(
-            lambda s, d: self._handle_selection_changed(s, d)
-        )
-        self.table.setColumnWidth(self.COL_TITLE, 200)
-        self.table.setColumnWidth(self.COL_USER_RATING, 80)
-        self.table.setColumnWidth(self.COL_VERSION, 80)
-        self.table.setColumnWidth(self.COL_PLAYED, 60)
-        
-            # Restore saved column order and widths
-        self._restore_column_state()
-        
-        # Connect signals to save when user changes
-        header = self.table.horizontalHeader()
-        header.sectionMoved.connect(self._save_column_state)
-        header.sectionResized.connect(self._save_column_state)
-
-    def _save_column_state(self):
-        header = self.table.horizontalHeader()
-        visual_order = [header.logicalIndex(i) for i in range(header.count())]
-        order_str = ','.join(str(idx) for idx in visual_order)
-        widths = [header.sectionSize(logical) for logical in visual_order]
-        widths_str = ','.join(str(w) for w in widths)
-        # Save hidden columns
-        hidden = [col for col in range(self.model.columnCount()) if self.table.isColumnHidden(col)]
-        hidden_str = ','.join(str(col) for col in hidden)
-
-        config = configparser.ConfigParser()
-        config.read(CONFIG_FILE, encoding='utf-8')
-        if not config.has_section('Table'):
-            config.add_section('Table')
-        config.set('Table', 'column_order', order_str)
-        config.set('Table', 'column_widths', widths_str)
-        config.set('Table', 'hidden_columns', hidden_str)
-        with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-            config.write(f)
-
-    def _restore_column_state(self):
-        """Restore column order, widths, and hidden state from config."""
-        config = configparser.ConfigParser()
-        config.read(CONFIG_FILE, encoding='utf-8')
-        if not config.has_section('Table'):
-            return
-        order_str = config.get('Table', 'column_order', fallback='')
-        widths_str = config.get('Table', 'column_widths', fallback='')
-        hidden_str = config.get('Table', 'hidden_columns', fallback='')
-        
-        if not order_str or not widths_str:
-            return
-        try:
-            order = [int(x) for x in order_str.split(',') if x.strip()]
-            widths = [int(x) for x in widths_str.split(',') if x.strip()]
-            hidden = [int(x) for x in hidden_str.split(',') if x.strip()] if hidden_str else []
-            
-            header = self.table.horizontalHeader()
-            
-            # Apply order first
-            for visual_index, logical in enumerate(order):
-                current_visual = header.visualIndex(logical)
-                if current_visual != visual_index:
-                    header.moveSection(current_visual, visual_index)
-            
-            # Apply widths
-            for visual_index, logical in enumerate(order):
-                if visual_index < len(widths):
-                    header.resizeSection(logical, widths[visual_index])
-            
-            # Apply hidden columns (restore saved visibility)
-            for col in range(self.model.columnCount()):
-                self.table.setColumnHidden(col, col in hidden)
-                
-        except Exception as e:
-            print(f"Error restoring column state: {e}")
-
-    def _apply_table_font(self):
-        font = self.table.font()
-        font.setPointSize(config.TABLE_DATA_FONT_SIZE)
-        self.table.setFont(font)
-        # Optionally also set the header font (same size or different)
-        header_font = self.table.horizontalHeader().font()
-        header_font.setPointSize(config.TABLE_DATA_FONT_SIZE)
-        self.table.horizontalHeader().setFont(header_font)
 
     def _setup_top_panel(self):
         top_container = QWidget()
@@ -973,26 +872,6 @@ class GameManager(QMainWindow):
         splitter.setSizes([int(self.width() * divider), int(self.width() * (1 - divider))])
         main_layout.addWidget(splitter, 1)
 
-    def _setup_status_bar(self):
-        self.status = QLabel("Ready")
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setVisible(False)
-        self.progress_bar.setMaximumWidth(200)
-        self.total_label = QLabel("Total: 0")
-        self.played_label = QLabel("Played: 0")
-        self.remaining_label = QLabel("Remaining: 0")
-        self.statusBar().addWidget(self.status, 1)
-        self.statusBar().addWidget(self.progress_bar)
-        self.statusBar().addPermanentWidget(self.total_label)
-        self.statusBar().addPermanentWidget(self.played_label)
-        self.statusBar().addPermanentWidget(self.remaining_label)
-
-    def center_window(self):
-        qr = self.frameGeometry()
-        cp = QDesktopWidget().availableGeometry().center()
-        qr.moveCenter(cp)
-        self.move(qr.topLeft())
-
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._viewer_container._update_child_geometry()
@@ -1223,59 +1102,6 @@ class GameManager(QMainWindow):
         self.update_counters()
         
     
-    def recompute_duplicates(self):
-        title_counts = {}
-        steam_counts = {}
-        igdb_counts = {}
-        for game in self.games:
-            # Sanitized title duplicates
-            title = (game.get("title") or "").strip()
-            if title:
-                norm = title.lower()
-                title_counts[norm] = title_counts.get(norm, 0) + 1
-            # Steam ID duplicates
-            sid = str(game.get("app_id") or "").strip()
-            if sid:
-                steam_counts[sid.lower()] = steam_counts.get(sid.lower(), 0) + 1
-            # IGDB ID duplicates
-            iid = str(game.get("igdb_id") or "").strip()
-            if iid:
-                igdb_counts[iid.lower()] = igdb_counts.get(iid.lower(), 0) + 1
-
-        self._dup_title_set = {k for k, v in title_counts.items() if v > 1}
-        self._dup_steamid_set = {k for k, v in steam_counts.items() if v > 1}
-        self._dup_igdbid_set = {k for k, v in igdb_counts.items() if v > 1}
-
-    def update_counters(self):
-        total = len(self.games)
-        played = sum(1 for g in self.games if g.get("played", False))
-        remaining = total - played
-        cached = 0
-        for g in self.games:
-            paths = g.get("image_cache_paths") or []
-            for p in paths:
-                if p and (config.SCRIPT_DIR / p).exists():
-                    cached += 1
-                    break
-        title_counts = {}
-        for g in self.games:
-            t = (g.get("title") or "").strip().lower()
-            if t:
-                title_counts[t] = title_counts.get(t, 0) + 1
-        duplicate_games = sum(c for c in title_counts.values() if c > 1)
-        unscraped = sum(1 for g in self.games if not (g.get("app_id") or "").strip() and not (g.get("igdb_id") or "").strip())
-        self.stats_cards["total"].setText(str(total))
-        self.stats_cards["played"].setText(str(played))
-        self.stats_cards["remaining"].setText(str(remaining))
-        self.stats_cards["cached"].setText(str(cached))
-        self.stats_cards["duplicates"].setText(str(duplicate_games))
-        self.stats_cards["unscraped"].setText(str(unscraped))
-        favourites = sum(1 for g in self.games if g.get("fav", False))
-        self.stats_cards["favourites"].setText(str(favourites))
-        self.total_label.setText(f"Total: {total}")
-        self.played_label.setText(f"Played: {played}")
-        self.remaining_label.setText(f"Remaining: {remaining}")
-
     def apply_theme(self):
         """Single entry point: re-apply every config-driven setting to this
         window, then hand off to config.refresh_all() to propagate the same
@@ -1338,61 +1164,11 @@ class GameManager(QMainWindow):
     # ----------------------------------------------------------------------
     # Delegated operations
     # ----------------------------------------------------------------------
-    def download_all_screenshots(self):
-        self._cancel_current_scrape = False
-        self.download_mgr.download_all_screenshots()
-
     def scrape_all(self, auto_accept_score=None):
         if auto_accept_score is None:
             auto_accept_score = config.AUTO_ACCEPT_SCORE
         self._cancel_current_scrape = False
         self.scrape_coord.scrape_all(auto_accept_score)
-
-    def sanitize_selected_rows(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            self.status.setText("No rows selected.")
-            return
-        updated = sanitize_selected_rows(self.games, self.model, rows)
-        if updated:
-            self.refresh_model()
-            self._mark_dirty()
-            self.status.setText(f"Sanitized {updated} rows")
-            QMessageBox.information(self, "Sanitize Complete", f"Sanitized {updated} rows.")
-        else:
-            self.status.setText("No changes made")
-
-    def _sanitize_single_row(self, row: int):
-        if row is not None and 0 <= row < len(self.games):
-            sanitize_selected_rows(self.games, self.model, [row])
-            self._mark_dirty()
-
-    def recache_selected_rows(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            self.status.setText("No rows selected.")
-            return
-        reply = QMessageBox.question(self, "Recache Selected Rows",
-            f"Clear cached assets for {len(rows)} rows? They will redownload on view.",
-            QMessageBox.Yes | QMessageBox.No)
-        if reply != QMessageBox.Yes:
-            return
-        cleared = 0
-        for row in rows:
-            if row < len(self.games):
-                game = self.games[row]
-                if "image_cache_paths" in game:
-                    del game["image_cache_paths"]
-                if "microtrailer_cache_path" in game:
-                    del game["microtrailer_cache_path"]
-                if "igdb_cover_art_cache_path" in game:
-                    del game["igdb_cover_art_cache_path"]
-                self.model.setItem(row, self.COL_IMAGE_CACHE_PATHS, QStandardItem(""))
-                self.model.setItem(row, self.COL_MICROTRAILER_CACHE_PATH, QStandardItem(""))
-                cleared += 1
-        self.refresh_model()
-        self._mark_dirty()
-        self.status.setText(f"Cache cleared for {cleared} rows")
 
     def _get_thumbnail_data_uri(self, game: dict) -> str:
         """Return a data URI for the cover art, preferring the Steam header image."""
@@ -1445,22 +1221,6 @@ class GameManager(QMainWindow):
    # ----------------------------------------------------------------------
     # Selection and details
     # ----------------------------------------------------------------------
-    def _selected_source_rows(self) -> List[int]:
-        selected = self.table.selectionModel().selectedRows()
-        rows = set()
-        for idx in selected:
-            src = self.proxy.mapToSource(idx)
-            if src.isValid():
-                rows.add(src.row())
-        return sorted(rows)
-
-    def _handle_selection_changed(self, selected, deselected):
-        rows = self.table.selectionModel().selectedRows()
-        if rows:
-            src = self.proxy.mapToSource(rows[0])
-            if src.isValid():
-                self.show_details_for_source_row(src.row())
-
     def show_details_for_source_row(self, source_row: int):
         if source_row < 0 or source_row >= len(self.games):
             return
@@ -1641,27 +1401,6 @@ class GameManager(QMainWindow):
     # ----------------------------------------------------------------------
     # Search and filter
     # ----------------------------------------------------------------------
-    def on_search_changed(self, text):
-        self.proxy.setFilterFixedString(text or "")
-        self.apply_filters()
-
-    def _collect_unique_filter_values(self, game_key: str) -> list:
-        """Gather every distinct value currently present in self.games for
-        a given field, for populating a CheckableComboBox's checklist.
-        Splits comma-joined multi-value fields (genres, themes, etc.) into
-        individual tokens so e.g. "Action, Adventure" contributes two
-        separate checkable entries rather than one combined string;
-        harmless no-op for single-value fields like game_drive."""
-        values = set()
-        for g in self.games:
-            raw = g.get(game_key, "")
-            parts = raw if isinstance(raw, list) else str(raw).split(",")
-            for p in parts:
-                p = (p or "").strip()
-                if p:
-                    values.add(p)
-        return sorted(values, key=str.lower)
-
     def _refresh_filter_options(self):
         """Repopulate the Genre/Drive checklist dropdowns from current
         data. Safe to call any time (e.g. every refresh_model()) - checkbox
@@ -1742,12 +1481,6 @@ class GameManager(QMainWindow):
             menu.addAction("No selection", lambda: None)
         menu.exec_(self.table.viewport().mapToGlobal(pos))
 
-    def scrape_selected_games(self):
-        rows = self._selected_source_rows()
-        for row in rows:
-            self.run_match_dialog_for_row(row)
-        self.refresh_model()
-
     def run_match_dialog_for_row(self, row: int):
         if row < 0 or row >= len(self.games):
             return
@@ -1822,96 +1555,6 @@ class GameManager(QMainWindow):
             self._mark_dirty()
             self.show_details_for_source_row(row)
 
-    def edit_selected_game(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            QMessageBox.information(self, "Edit", "Select a game first.")
-            return
-        dlg = EditDialog(self.games[rows[0]], self)
-        if dlg.exec_() == QDialog.Accepted:
-            self.games[rows[0]].update(dlg.result())
-            self.refresh_model()
-            self._mark_dirty()
-            self.status.setText("Game updated.")
-
-    def multi_edit_selected(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            return
-        dlg = MultiEditDialog(self)
-        if dlg.exec_() != QDialog.Accepted:
-            return
-        changes = dlg.result()
-        applied = 0
-        for row in rows:
-            game = self.games[row]
-            changed = False
-            for k, v in changes.items():
-                if v is None:
-                    continue
-                if k == "played":
-                    if game.get("played") != v:
-                        game["played"] = v
-                        changed = True
-                else:
-                    if game.get(k, "") != v:
-                        game[k] = v
-                        changed = True
-            if changed:
-                applied += 1
-        if applied:
-            self.refresh_model()
-            self._mark_dirty()
-            self.status.setText(f"Multi-edited {applied} rows.")
-
-    def mark_played_selected(self, played: bool):
-        rows = self._selected_source_rows()
-        for row in rows:
-            self.games[row]["played"] = played
-            self.model.setData(self.model.index(row, self.COL_PLAYED), Qt.Checked if played else Qt.Unchecked, Qt.CheckStateRole)
-        self.update_table_highlights()
-        self.update_counters()
-        self._mark_dirty()
-        self.status.setText(f"Marked {len(rows)} rows as {'Played' if played else 'Unplayed'}.")
-
-    def set_game_drive_selected(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            return
-        drive = _get_drive_selection(self)
-        if drive:
-            for row in rows:
-                self.games[row]["game_drive"] = drive
-                index = self.model.index(row, self.COL_GAMEDRIVE)
-                self.model.setData(index, drive)
-            self._mark_dirty()
-            self.status.setText(f"Set drive to '{drive}' for {len(rows)} rows.")
-
-    def clear_save_location_selected(self):
-        rows = self._selected_source_rows()
-        for row in rows:
-            self.games[row]["savegame_location"] = ""
-            index = self.model.index(row, self.COL_SAVE_LOCATION)
-            self.model.setData(index, "")
-        self._mark_dirty()
-        self.status.setText(f"Cleared save location for {len(rows)} rows.")
-
-    def delete_selected(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            return
-        if QMessageBox.question(self, "Delete", f"Delete {len(rows)} rows? Cannot undo.", QMessageBox.Yes|QMessageBox.No) != QMessageBox.Yes:
-            return
-        for row in sorted(rows, reverse=True):
-            del self.games[row]
-        self.refresh_model()
-        self._mark_dirty()
-        self.status.setText(f"Deleted {len(rows)} rows.")
-
-    def update_table_highlights(self):
-        self.recompute_duplicates()
-        self.table.viewport().update()
-
     def toggle_favourite_selected(self):
         rows = self._selected_source_rows()
         if not rows:
@@ -1979,221 +1622,8 @@ class GameManager(QMainWindow):
     # ----------------------------------------------------------------------
     # Import/Export
     # ----------------------------------------------------------------------
-    def _save_database_combined_dialog(self):
-        start_dir = str(self._db_dir)
-        path, filt = QFileDialog.getSaveFileName(self, "Save Database", os.path.join(start_dir, "games.json"),
-                                                "JSON (*.json);;SQLite (*.sqlite *.db)")
-        if not path:
-            return
-        if "." not in os.path.basename(path):
-            if "JSON" in filt:
-                path += ".json"
-            else:
-                path += ".sqlite"
-        ext = os.path.splitext(path)[1].lower()
-        try:
-            if os.path.exists(path):
-                self._backup_file(path)
-            if ext == ".json":
-                err = save_to_json(path, self.games)
-            else:
-                err = save_to_sqlite(path, self.games)
-            if err:
-                QMessageBox.critical(self, "Error", f"Save failed: {err}")
-            else:
-                self._current_save_path = path
-                self._dirty = False
-                self._auto_save_timer.stop()
-                self.status.setText(f"Saved {len(self.games)} games to {os.path.basename(path)}")
-        except Exception as e:
-            QMessageBox.critical(self, "Error", str(e))
-
-    def _load_database_combined_dialog(self):
-        start_dir = str(self._db_dir)
-        path, _ = QFileDialog.getOpenFileName(self, "Load Database", start_dir,
-                                              "JSON (*.json);;SQLite (*.sqlite *.db)")
-        if not path:
-            return
-        ext = os.path.splitext(path)[1].lower()
-        if ext == ".json":
-            loaded, err = load_from_json(path)
-        else:
-            loaded, err = load_from_sqlite(path)
-        if err:
-            QMessageBox.critical(self, "Load failed", err)
-            return
-        if isinstance(loaded, list):
-            self.games = loaded
-            self.download_mgr = DownloadManager(self)
-            self.scrape_coord = ScrapeCoordinator(self)
-            self.clear_filters()                     # <-- ADD THIS
-            self.refresh_model()
-            self._current_save_path = path
-            self._dirty = False
-            self._auto_save_timer.stop()
-            self.status.setText(f"Loaded {len(self.games)} games from {os.path.basename(path)}")
-        else:
-            QMessageBox.critical(self, "Invalid data", "Loaded data is not a list.")
-
-    def _show_import_dialog(self):
-        from import_dialog import ImportDialog
-        dlg = ImportDialog(self)
-        if dlg.exec_() != QDialog.Accepted:
-            return
-
-        # 1) Full games from CSV/Excel (if any)
-        full_games = dlg.get_imported_games_from_file()
-        if full_games:
-            before = len(self.games)
-            self.games.extend(full_games)
-            after = len(self.games)
-            self.refresh_model()
-            self._mark_dirty()
-            self.status.setText(f"Imported {len(full_games)} full games from file; total: {before} → {after}")
-            # If there were also manual titles, process them separately below
-            # But note: the dialog currently clears the text edit after loading a file,
-            # so manual titles would be overwritten. That's acceptable.
-
-        # 2) Manual titles from text edit (if any and not already processed via file)
-        titles = dlg.get_imported_titles()
-        if titles and not full_games:   # Only if no file was loaded, or you want to combine?
-            auto_sanitize = dlg.auto_sanitize_enabled()
-            imported_games = []
-            for raw_title in titles:
-                game = {"original_title": raw_title}
-                if auto_sanitize:
-                    san = sanitize_original_title(raw_title)
-                    game["original_title_base"] = san.get("base_title", "")
-                    game["original_title_version"] = san.get("version", "")
-                    game["scene_repack"] = san.get("repack", "")
-                    game["original_notes"] = san.get("notes", "")
-                    game["game_modes"] = ", ".join(san.get("modes", []))
-                    game["title"] = san.get("base_title") or raw_title
-                else:
-                    game["title"] = raw_title
-                    game["original_title"] = raw_title
-                imported_games.append(game)
-
-            before = len(self.games)
-            self.games.extend(imported_games)
-            after = len(self.games)
-            self.refresh_model()
-            self._mark_dirty()
-            self.status.setText(f"Imported {len(imported_games)} titles; total: {before} → {after}")     
-    
-    def export_to_pdf_dialog(self):
-        from datetime import datetime
-        start_dir = str(self._db_dir)
-        default_name = f"games_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
-        path, _ = QFileDialog.getSaveFileName(self, "Export", os.path.join(start_dir, default_name),
-                                              "PDF (*.pdf);;HTML (*.html)")
-        if not path:
-            return
-
-        # Get games in current display order (respects sorting/filtering)
-        ordered_games = self._get_current_display_order()
-        if not ordered_games:
-            QMessageBox.information(self, "Export", "No games to export.")
-            return
-
-        # Get dynamic column definitions from settings
-        columns = self._get_export_columns()
-        description_lines = config.EXPORT_DESC_LINES
-
-        if path.lower().endswith(".html"):
-            err = export_games_to_html(path, ordered_games, title="Game Manager Export",
-                                       open_after=True, description_lines=description_lines,
-                                       columns=columns)
-            if err:
-                QMessageBox.critical(self, "Export error", err)
-            else:
-                QMessageBox.information(self, "Export", f"Exported HTML to {path}")
-        else:
-            if not path.lower().endswith(".pdf"):
-                path += ".pdf"
-            err = export_games_to_pdf(path, ordered_games, title="Game Manager Export",
-                                      description_lines=description_lines, columns=columns)
-            if err:
-                QMessageBox.critical(self, "Export error", err)
-            else:
-                QMessageBox.information(self, "Export", f"Exported PDF to {path}")
- 
-    def _get_current_display_order(self) -> List[Dict]:
-        """Return games in the order they appear in the table (after sorting/filtering)."""
-        ordered_games = []
-        for proxy_row in range(self.proxy.rowCount()):
-            # Skip rows that are hidden by genre/drive filters
-            if self.table.isRowHidden(proxy_row):
-                continue
-            src_index = self.proxy.mapToSource(self.proxy.index(proxy_row, 0))
-            if src_index.isValid():
-                row = src_index.row()
-                if 0 <= row < len(self.games):
-                    ordered_games.append(self.games[row])
-        return ordered_games
-
     # Add this method to the GameManager class (e.g., after _get_current_display_order)
 
-    def _get_export_columns(self):
-        """Return a list of columns selected by the user, in canonical order, using saved headers/widths."""
-        import configparser
-        cfg = configparser.ConfigParser()
-        cfg.read(config.CONFIG_FILE, encoding='utf-8')
-
-        # Canonical order of columns (do not change)
-        canonical_keys = [
-            "title", "app_id", "igdb_id", "patch_version", "release_date",
-            "description", "game_modes", "genres", "themes", "user_rating",
-            "player_perspective", "developer", "publisher", "game_drive",
-            "scene_repack", "original_title", "resources", "links", "savegame_location"
-        ]
-
-        default_headers = {
-            "title": "Title", "app_id": "Steam ID", "igdb_id": "IGDB ID",
-            "patch_version": "Ver", "release_date": "Rel Date",
-            "description": "Description", "game_modes": "Modes",
-            "genres": "Genres", "themes": "Themes", "user_rating": "Rating",
-            "player_perspective": "Perspective", "developer": "Developer",
-            "publisher": "Publisher", "game_drive": "Drive",
-            "scene_repack": "Scene/Repack", "original_title": "Original Title",
-            "resources": "Resources", "links": "External Links",
-            "savegame_location": "Savegame Locations"
-        }
-        default_widths = {
-            "title": 10, "app_id": 5, "igdb_id": 5, "patch_version": 4,
-            "release_date": 4, "description": 25, "game_modes": 6,
-            "genres": 8, "themes": 5, "user_rating": 3, "player_perspective": 5,
-            "developer": 5, "publisher": 5, "game_drive": 5, "scene_repack": 5,
-            "original_title": 10, "resources": 10, "links": 5, "savegame_location": 5
-        }
-
-        # Get selected keys from config
-        if cfg.has_section("ExportColumns"):
-            selected_str = cfg.get("ExportColumns", "selected", fallback="")
-            selected_keys = [k.strip() for k in selected_str.split(",") if k.strip()]
-        else:
-            selected_keys = canonical_keys  # fallback to all
-
-        columns = []
-        for key in canonical_keys:
-            if key in selected_keys:
-                header = cfg.get("ExportColumns", f"header_{key}", fallback=default_headers.get(key, key.replace("_", " ").title()))
-                width = cfg.getint("ExportColumns", f"width_{key}", fallback=default_widths.get(key, 5))
-                columns.append({"key": key, "header": header, "width": width})
-
-        # If no columns selected (or empty), fall back to all
-        if not columns:
-            columns = [{"key": k, "header": default_headers[k], "width": default_widths[k]} for k in canonical_keys]
-        return columns     
-    
-    def scan_drive_for_games(self):
-        from drive_scanner import scan_drive
-        scan_drive(self)
-        
-    def export_assets_to_folders(self):
-        from drive_scanner import copy_assets_to_drive
-        copy_assets_to_drive(self)
-        
     # ----------------------------------------------------------------------
     # Menus
     # ----------------------------------------------------------------------
@@ -2215,6 +1645,11 @@ class GameManager(QMainWindow):
         save_db_action.setShortcut("Ctrl+S")
         save_db_action.triggered.connect(self._save_database_combined_dialog)
         file_menu.addAction(save_db_action)
+
+        save_as_action = QAction("💾 Save Database As...", self)
+        save_as_action.setShortcut("Ctrl+Alt+S")
+        save_as_action.triggered.connect(self._save_database_as)
+        file_menu.addAction(save_as_action)
         file_menu.addSeparator()
         export_action = QAction("📄 Export to PDF/HTML...", self)
         export_action.setShortcut("Ctrl+E")
@@ -2335,222 +1770,10 @@ class GameManager(QMainWindow):
         docs_action.triggered.connect(self._open_documentation)
         help_menu.addAction(docs_action)
 
-    def _set_all_columns_visible(self, visible):
-        for col in range(self.model.columnCount()):
-            if col != self.COL_TITLE:
-                self.table.setColumnHidden(col, not visible)
-
-    def _show_about_dialog(self):
-        from about_dialog import show_about_dialog
-        show_about_dialog(self)
-
-    def _open_documentation(self):
-        QDesktopServices.openUrl(QUrl("https://github.com/RakabAman/GameScrapper-Manager"))
-
-    def test_scrape_single(self):
-        rows = self._selected_source_rows()
-        if not rows:
-            QMessageBox.information(self, "Test", "Select a game first")
-            return
-        row = rows[0]
-        game = self.games[row]
-        title = game.get("title") or game.get("original_title") or ""
-        try:
-            meta = scraping.scrape_igdb_then_steam(None, title, auto_accept_score=config.AUTO_ACCEPT_SCORE, fetch_pcgw_save=False) or {}
-            if meta:
-                merge_and_apply_metadata(self.games, self.model, row, meta, self)
-                self._mark_dirty()
-                self.status.setText(f"Test scrape applied to '{title}'")
-            else:
-                self.status.setText("No metadata found")
-        except Exception as e:
-            self.status.setText(f"Error: {e}")
-
-    def _open_settings(self):
-        from settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self)
-        if dlg.exec_():
-            # reload_config() is already called inside the dialog
-            # Now apply the new settings to this instance
-            self.apply_theme()
-
     # ----------------------------------------------------------------------
     # Cleanup, cancel and auto‑save
     # ----------------------------------------------------------------------
     
-    def clear_redundant_cache(self):
-        """Delete cache folders for games no longer in the list, and any empty folders."""
-        from cache_utils import _game_cache_dir_for_game
-        import config
-        import shutil
-
-        # Build set of expected cache folder names for current games
-        expected_folders = set()
-        for game in self.games:
-            cache_dir = _game_cache_dir_for_game(game)
-            expected_folders.add(cache_dir.name)  # e.g., "game_12345"
-
-        deleted_folders = []
-        total_size = 0
-
-        # Scan cache directory for subfolders
-        for item in config.CACHE_DIR.iterdir():
-            if not item.is_dir():
-                continue
-            if item.name not in expected_folders:
-                # Folder belongs to a game no longer in the list – delete it
-                try:
-                    # Calculate folder size
-                    size = sum(f.stat().st_size for f in item.rglob('*') if f.is_file())
-                    total_size += size
-                    shutil.rmtree(item)
-                    deleted_folders.append(item.name)
-                    print(f"[CACHE CLEAN] Deleted folder: {item.name} ({size/1024/1024:.2f} MB)")
-                except Exception as e:
-                    print(f"Error deleting {item.name}: {e}")
-
-        # Remove any empty folders inside expected game folders
-        for game in self.games:
-            cache_dir = _game_cache_dir_for_game(game)
-            if cache_dir.exists() and not any(cache_dir.iterdir()):
-                cache_dir.rmdir()
-                print(f"[CACHE CLEAN] Removed empty folder: {cache_dir.name}")
-
-        # Also clean empty root‑level folders (if any)
-        for item in config.CACHE_DIR.iterdir():
-            if item.is_dir() and not any(item.iterdir()):
-                item.rmdir()
-                print(f"[CACHE CLEAN] Removed empty root folder: {item.name}")
-
-        size_mb = total_size / (1024 * 1024)
-        QMessageBox.information(
-            self,
-            "Cache Cleaned",
-            f"Deleted {len(deleted_folders)} orphaned game folders\nFreed space: {size_mb:.2f} MB"
-        )
-        self.status.setText(f"Cleaned {len(deleted_folders)} redundant cache folders ({size_mb:.2f} MB)")
-
-        
-    def force_cancel_operation(self):
-        if self._cancel_current_scrape:
-            return
-        self._cancel_current_scrape = True
-        self._cancel_batch = True
-        if hasattr(self, 'scrape_coord'):
-            self.scrape_coord.cancel()
-        if hasattr(self, 'download_mgr'):
-            self.download_mgr.cancel()
-        self.scrape_btn.setEnabled(True)
-        self.cancel_scrape_btn.setVisible(False)
-        self.status.setText("Operation cancelled.")
-        self.refresh_model()
-
-    def _shutdown_workers(self):
-        self._cancel_current_scrape = True
-        self._cancel_batch = True
-        QCoreApplication.processEvents()
-        time.sleep(0.1)
-
-    def closeEvent(self, event):
-        if self._dirty and config.AUTO_SAVE:
-            reply = QMessageBox.question(
-                self, "Unsaved Changes",
-                "You have unsaved changes. Save before exiting?",
-                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel
-            )
-            if reply == QMessageBox.Yes:
-                self._perform_auto_save()
-                event.accept()
-            elif reply == QMessageBox.No:
-                event.accept()
-            else:  # Cancel
-                event.ignore()
-                return
-        self._shutdown_workers()
-        event.accept()
-
-    def _mark_dirty(self):
-        if not config.AUTO_SAVE:
-            return
-        self._dirty = True
-        self._auto_save_timer.start(config.AUTO_SAVE_INTERVAL * 1000)
-
-    def _perform_auto_save(self):
-        if not config.AUTO_SAVE or not self._dirty:
-            return
-        # ... rest unchanged
-        save_path = self._current_save_path
-        if not save_path:
-            if config.DEFAULT_DATABASE:
-                save_path = config.DEFAULT_DATABASE
-            else:
-                save_path = str(self._db_dir / "games.json")
-        if not save_path:
-            return
-        try:
-            # Create backup before overwriting
-            if os.path.exists(save_path):
-                self._backup_file(save_path)
-            ext = os.path.splitext(save_path)[1].lower()
-            if ext == ".json":
-                err = save_to_json(save_path, self.games)
-            elif ext in (".db", ".sqlite"):
-                err = save_to_sqlite(save_path, self.games)
-            else:
-                err = save_to_json(save_path + ".json", self.games)
-                save_path = save_path + ".json"
-            if err:
-                print(f"Auto‑save error: {err}")
-            else:
-                self._dirty = False
-                self._current_save_path = save_path
-                self.status.setText(f"Auto‑saved to {os.path.basename(save_path)}")
-        except Exception as e:
-            print(f"Auto‑save exception: {e}")
-
-    def _load_database_from_path(self, path: str) -> bool:
-        """Load database from given path (absolute or relative to BASE_DIR)."""
-        if not os.path.isabs(path):
-            path = os.path.join(config.BASE_DIR, path)
-        if not os.path.exists(path):
-            return False
-        ext = os.path.splitext(path)[1].lower()
-        if ext == ".json":
-            loaded, err = load_from_json(path)
-        else:
-            loaded, err = load_from_sqlite(path)
-        if err:
-            print(f"Error loading default database: {err}")
-            return False
-        if isinstance(loaded, list):
-            self.games = loaded
-            self.download_mgr = DownloadManager(self)
-            self.scrape_coord = ScrapeCoordinator(self)
-            self.clear_filters()                     # <-- ADD THIS
-            self.refresh_model()
-            self._current_save_path = path
-            self._dirty = False
-            self._auto_save_timer.stop()
-            self.status.setText(f"Loaded {len(self.games)} games from {os.path.basename(path)}")
-            return True
-        return False
-
-    def mark_dirty(self):
-        """Public method for helpers to mark unsaved changes."""
-        self._mark_dirty()
-
-    def _backup_file(self, file_path: str) -> None:
-        """Create a backup of the file if it exists."""
-        if not os.path.exists(file_path):
-            return
-        backup_path = file_path + ".backup"
-        try:
-            import shutil
-            shutil.copy2(file_path, backup_path)
-            print(f"Backup created: {backup_path}")
-        except Exception as e:
-            print(f"Failed to create backup: {e}")
-
 if __name__ == "__main__":
     # ----- REQUIRED for QtWebEngine (trailer player) -----
     from PyQt5.QtCore import QCoreApplication, Qt

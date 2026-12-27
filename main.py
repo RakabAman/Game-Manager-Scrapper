@@ -7,19 +7,22 @@ import traceback
 import faulthandler
 from PyQt5.QtWidgets import QApplication, QMessageBox
 from PyQt5.QtGui import QIcon
-from PyQt5.QtCore import Qt, QCoreApplication, QThread
-import config
+from PyQt5.QtCore import Qt, QCoreApplication, QThread, qInstallMessageHandler
+from core import config
 
-# Choose the GUI module based on config (1=original, 2=claude, 3=deep)
-if config.UI_VERSION == 2:
-    from gui_main_2 import GameManager
-elif config.UI_VERSION == 3:
-    from gui_main_3 import GameManager
-else:
-    from gui_main_1 import GameManager
+def load_gui():
+    """Import the GUI chosen in config (1=original, 2=claude, 3=deep).
+    Done after logging has started, so that a failure here is recorded."""
+    if config.UI_VERSION == 2:
+        from ui.gui_main_2 import GameManager
+    elif config.UI_VERSION == 3:
+        from ui.gui_main_3 import GameManager
+    else:
+        from ui.gui_main_1 import GameManager
+    return GameManager
 
 # Import config reader (avoid name conflict)
-from config import CONFIG_FILE, _load_config
+from core.config import CONFIG_FILE, _load_config
 
 import ctypes
 
@@ -154,15 +157,20 @@ def get_icon_path():
         print("[DEBUG] Icon file not found!")
     return path
 
-def main():
+def run():
     set_app_user_model_id()   # before QApplication()
 
     QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
 
     log_path = setup_logging_and_console()
+    # Qt's own messages (missing plugin and the like) would otherwise be lost
+    qInstallMessageHandler(lambda kind, context, message: print(f"[QT] {message}"))
     cache_dir = setup_cache()
     print(f"Cache folder ready at: {cache_dir}")
 
+    print(f"[START] Loading GUI {config.UI_VERSION}")
+    GameManager = load_gui()     # must come before QApplication (web view)
+    print("[START] Creating application")
     app = QApplication(sys.argv)   # <-- only this one
 
     icon_path = get_icon_path()
@@ -177,11 +185,24 @@ def main():
 
     config.apply_application_palette(app)
 
+    print("[START] Creating main window")
     window = GameManager()
     window.setWindowIcon(app.windowIcon())
     window.show()
+    print("[START] Window shown")
 
     sys.exit(app.exec_())
+
+def main():
+    try:
+        run()
+    except Exception:
+        details = traceback.format_exc()
+        print(details)
+        if os.name == "nt":
+            ctypes.windll.user32.MessageBoxW(
+                None, details[-1500:], "Game Manager could not start", 0x10)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

@@ -3,10 +3,11 @@ import time
 import traceback
 from PyQt5.QtCore import QThread, QTimer, QCoreApplication, QObject, pyqtSignal, Qt
 from PyQt5.QtWidgets import QDialog, QMessageBox
-from config import CHUNK_SIZE, STALL_TIMEOUT, MAX_CONCURRENT_SCRAPES
-from match_dialog import MatchDialog
-from metadata_helper import merge_and_apply_metadata
-import scraping
+from core.config import CHUNK_SIZE, STALL_TIMEOUT, MAX_CONCURRENT_SCRAPES
+from ui.match_dialog import MatchDialog
+from scrape.metadata_helper import merge_and_apply_metadata
+from scrape import scraping
+from core import config
 
 
 class GameScrapeWorker(QObject):
@@ -30,7 +31,7 @@ class GameScrapeWorker(QObject):
                 self.finished.emit(self.row_index, {})
                 return
             meta = scraping.scrape_igdb_then_steam(
-                None, title, auto_accept_score=92, fetch_pcgw_save=False
+                None, title, auto_accept_score=config.AUTO_ACCEPT_SCORE, fetch_pcgw_save=False
             ) or {}
             if self.cancelled:
                 self.finished.emit(self.row_index, {})
@@ -44,6 +45,20 @@ class GameScrapeWorker(QObject):
             print(f"[SCRAPE WORKER] Error scraping row {self.row_index}: {e}")
             traceback.print_exc()
             self.error.emit(self.row_index, str(e))
+
+
+# Threads are held here until they stop, so that cancelling, loading another
+# database or closing the window never destroys a thread that is still running.
+_live_threads = set()
+_quit_hooked = False
+
+
+def _wait_for_threads():
+    for worker, thread in list(_live_threads):
+        worker.cancelled = True
+        thread.quit()
+        thread.wait()
+    _live_threads.clear()
 
 
 class ScrapeCoordinator:
@@ -61,16 +76,21 @@ class ScrapeCoordinator:
             return
         self._cancel_flag = True
         self.parent._cancel_current_scrape = True
+        had_workers = bool(self._active_workers)
         for worker, thread, _ in self._active_workers:
             worker.cancelled = True
-            if thread.isRunning():
-                thread.quit()
-                thread.wait(500)
+            # A late result must not reach this or the next scrape
+            worker.finished.disconnect(self._on_worker_finished)
+            worker.error.disconnect(self._on_worker_error)
         self._active_workers.clear()
         self._pending_rows.clear()
         self.parent.progress_bar.setVisible(False)
+        if had_workers:
+            QTimer.singleShot(0, self._show_final_report)
 
-    def scrape_all(self, auto_accept_score=92):
+    def scrape_all(self, auto_accept_score=None):
+        if auto_accept_score is None:
+            auto_accept_score = config.AUTO_ACCEPT_SCORE
         games = self.parent.games
         if not games:
             self.parent.status.setText("No titles to scrape.")
@@ -134,8 +154,18 @@ class ScrapeCoordinator:
         self.parent.status.setText(f"Scraping: {title} ({processed+1}/{self._scrape_stats['total']})")
         self.parent.progress_bar.setValue(processed)
         worker = GameScrapeWorker(row_index, game)
-        thread = QThread(self.parent)
+        thread = QThread()
         worker.moveToThread(thread)
+        entry = (worker, thread)
+        _live_threads.add(entry)
+        global _quit_hooked
+        if not _quit_hooked:
+            QCoreApplication.instance().aboutToQuit.connect(_wait_for_threads)
+            _quit_hooked = True
+        # Direct: the thread stops by itself even if nobody is listening any more
+        worker.finished.connect(thread.quit, Qt.DirectConnection)
+        worker.error.connect(thread.quit, Qt.DirectConnection)
+        thread.finished.connect(lambda: _live_threads.discard(entry))
         worker.finished.connect(self._on_worker_finished)
         worker.error.connect(self._on_worker_error)
         thread.started.connect(worker.run)
@@ -181,7 +211,7 @@ class ScrapeCoordinator:
 
     def _on_worker_error(self, row_index, error_msg):
         print(f"[SCRAPE] Error scraping row {row_index}: {error_msg}")
-        self._scrape_stats["failed"] += 1
+        # Counted once, as a failed result, by _on_worker_finished
         self._on_worker_finished(row_index, {})
 
     def _finish_scraping(self):
@@ -234,7 +264,7 @@ class ScrapeCoordinator:
                     meta = scraping.scrape_igdb_then_steam(
                         igdb_id=selected_igdb_id,
                         title=selected_title,
-                        auto_accept_score=92,
+                        auto_accept_score=config.AUTO_ACCEPT_SCORE,
                         fetch_pcgw_save=False,
                         steam_app_id=selected_app_id
                     ) or {}

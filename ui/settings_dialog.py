@@ -9,8 +9,9 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
-import config
-from config import CONFIG_FILE, reload_config, BASE_DIR
+from core import config
+from core.config import CONFIG_FILE, reload_config, BASE_DIR
+from scrape import scraping
 
 # ----------------------------------------------------------------------
 # All theme‑able colour keys (including button_background)
@@ -1453,6 +1454,7 @@ class SettingsDialog(QDialog):
 
             # ---- Reload config and apply to main window ----
             reload_config()
+            scraping.apply_config()
             if self.parent() and hasattr(self.parent(), 'apply_theme'):
                 self.parent().apply_theme()
                 self.parent().repaint()

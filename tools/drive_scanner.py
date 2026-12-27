@@ -10,9 +10,9 @@ from PyQt5.QtWidgets import (
     QComboBox, QHBoxLayout, QPushButton, QLineEdit, QDialogButtonBox
 )
 
-from utils_sanitize import sanitize_original_title
-import config
-from config import AUTO_SANITIZE
+from tools.utils_sanitize import sanitize_original_title
+from core import config
+from core.config import AUTO_SANITIZE
 # Add these imports at the top of drive_scanner.py (if not already present)
 import sys
 import ctypes
@@ -449,7 +449,7 @@ class AssetCopyWorker(QObject):
 
         # Method 2: look for coverart.jpg in game cache directory
         try:
-            from cache_utils import _game_cache_dir_for_game
+            from core.cache_utils import _game_cache_dir_for_game
             game_cache_dir = _game_cache_dir_for_game(game)
             if game_cache_dir.exists():
                 coverart_path = game_cache_dir / "coverart.jpg"

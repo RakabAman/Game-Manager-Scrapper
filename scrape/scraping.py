@@ -14,7 +14,7 @@ import requests
 from typing import List, Dict, Optional, Any, Callable
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
-import config
+from core import config
 
 # Optional: rapidfuzz for better fuzzy scoring
 try:
@@ -26,48 +26,38 @@ except ImportError:
 # -------------------------
 # Configuration / constants (can be overridden by env vars)
 # -------------------------
-STEAM_SEARCH_API = os.environ.get("STEAM_SEARCH_API", "https://store.steampowered.com/api/storesearch/?term={q}&cc=US&l=en")
-STEAM_STORE_APP_URL = os.environ.get("STEAM_STORE_APP_URL", "https://store.steampowered.com/app/{appid}")
-STEAMDB_APP_URL = os.environ.get("STEAMDB_APP_URL", "https://steamdb.info/app/{appid}")
-PCGW_SEARCH_TEMPLATE = os.environ.get("PCGW_SEARCH_TEMPLATE", "https://www.pcgamingwiki.com/w/index.php?search={q}")
-IGDB_URL_TEMPLATE = os.environ.get("IGDB_URL_TEMPLATE", "https://www.igdb.com/games/{slug}?utm_source=SteamDB")
-
-HTTP_TIMEOUT = float(os.environ.get("HTTP_TIMEOUT", "8.0"))
-HTTP_RETRIES = int(os.environ.get("HTTP_RETRIES", "2"))
-SLEEP_BETWEEN_REQUESTS = float(os.environ.get("SLEEP_BETWEEN_REQUESTS", "0.15"))
-
-IGDB_IMAGE_BASE_URL = os.environ.get("IGDB_IMAGE_BASE_URL", "https://images.igdb.com/igdb/image/upload")
-IGDB_SCREENSHOT_SIZE = os.environ.get("IGDB_SCREENSHOT_SIZE", "t_720p")
-IGDB_COVER_SIZE = os.environ.get("IGDB_COVER_SIZE", "t_cover_big")
-
 # -------------------------
-# IGDB auth (Twitch) config – with fallbacks
+# IGDB auth (Twitch) config
 # -------------------------
-_FALLBACK_CLIENT_ID = ""
-_FALLBACK_CLIENT_SECRET = ""
-_FALLBACK_ACCESS_TOKEN = ""
-
-cfg_client_id = getattr(config, 'IGDB_CLIENT_ID', "")
-cfg_client_secret = getattr(config, 'IGDB_CLIENT_SECRET', "")
-cfg_access_token = getattr(config, 'IGDB_ACCESS_TOKEN', "")
-
-def _use_fallback(value: str, fallback: str) -> str:
-    if not value or value == fallback:
-        return fallback
-    return value
-
-IGDB_CLIENT_ID = _use_fallback(cfg_client_id, _FALLBACK_CLIENT_ID)
-IGDB_CLIENT_SECRET = _use_fallback(cfg_client_secret, _FALLBACK_CLIENT_SECRET)
-IGDB_ACCESS_TOKEN = _use_fallback(cfg_access_token, _FALLBACK_ACCESS_TOKEN)
-
 _IGDB_TOKEN_CACHE = {"access_token": None, "expires_at": 0}
-_MAX_TOKEN_REFRESH = 2
 _REJECTED_TOKENS = set()
+
+_SETTINGS = ("STEAM_SEARCH_API", "STEAM_STORE_APP_URL", "STEAMDB_APP_URL",
+             "PCGW_SEARCH_TEMPLATE", "IGDB_URL_TEMPLATE", "HTTP_TIMEOUT",
+             "HTTP_RETRIES", "SLEEP_BETWEEN_REQUESTS", "IGDB_IMAGE_BASE_URL",
+             "IGDB_SCREENSHOT_SIZE", "IGDB_COVER_SIZE")
+
+
+def apply_config():
+    """Take the values now in config.ini. Environment variables still win."""
+    for name in _SETTINGS:
+        value = getattr(config, name)
+        if name in os.environ:
+            value = type(value)(os.environ[name])
+        globals()[name] = value
+    for name in ("IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET", "IGDB_ACCESS_TOKEN"):
+        globals()[name] = getattr(config, name)
+    _IGDB_TOKEN_CACHE.update(access_token=None, expires_at=0)
+    _REJECTED_TOKENS.clear()
+
+
+apply_config()
 
 # -------------------------
 # Helper functions
 # -------------------------
-def _http_get(url: str, params: dict = None, timeout: float = HTTP_TIMEOUT) -> Optional[requests.Response]:
+def _http_get(url: str, params: dict = None, timeout: float = None) -> Optional[requests.Response]:
+    timeout = timeout or HTTP_TIMEOUT
     headers = {"User-Agent": "GameScraper/2.0 (compatible; GameManager)"}
     for attempt in range(HTTP_RETRIES + 1):
         try:
@@ -195,7 +185,9 @@ def find_candidates_for_title(title: str, max_candidates: int = 8) -> List[Dict]
     return scored
 
 
-def get_app_id_from_title(title: str, auto_accept_score: int = 92) -> Optional[str]:
+def get_app_id_from_title(title: str, auto_accept_score: Optional[int] = None) -> Optional[str]:
+    if auto_accept_score is None:
+        auto_accept_score = config.AUTO_ACCEPT_SCORE
     if not title:
         return None
     candidates = _steam_search_api(title)
@@ -330,7 +322,7 @@ def get_store_metadata(app_id: str, title: str, fetch_pcgw_save: bool = False) -
 
 
 # -------------------------
-# IGDB API integration (with fallback credentials and token refresh limit)
+# IGDB API integration (token refresh limit from config.ini)
 # -------------------------
 def _fetch_igdb_token_via_twitch() -> str:
     if not IGDB_CLIENT_ID or not IGDB_CLIENT_SECRET:
@@ -347,7 +339,7 @@ def _fetch_igdb_token_via_twitch() -> str:
                 "client_secret": IGDB_CLIENT_SECRET,
                 "grant_type": "client_credentials"
             },
-            timeout=10
+            timeout=config.IGDB_TIMEOUT
         )
         if r.status_code == 200:
             data = r.json()
@@ -364,15 +356,15 @@ def _fetch_igdb_token_via_twitch() -> str:
 
 
 def _get_igdb_token() -> str:
-    if (IGDB_ACCESS_TOKEN and IGDB_ACCESS_TOKEN != _FALLBACK_ACCESS_TOKEN
-            and IGDB_ACCESS_TOKEN not in _REJECTED_TOKENS):
-        # User provided a custom token (not the fallback) – use it directly
+    if IGDB_ACCESS_TOKEN and IGDB_ACCESS_TOKEN not in _REJECTED_TOKENS:
+        # User provided a token – use it directly
         return IGDB_ACCESS_TOKEN
     return _fetch_igdb_token_via_twitch()
 
 
-def _igdb_query(endpoint: str, query: str, timeout: float = 10.0) -> Optional[List[Dict]]:
-    for attempt in range(_MAX_TOKEN_REFRESH + 1):
+def _igdb_query(endpoint: str, query: str, timeout: float = None) -> Optional[List[Dict]]:
+    timeout = timeout or config.IGDB_TIMEOUT
+    for attempt in range(config.TOKEN_RETRIES + 1):
         token = _get_igdb_token()
         if not token:
             print("[SCRAPE] Error: No IGDB access token available")
@@ -392,7 +384,7 @@ def _igdb_query(endpoint: str, query: str, timeout: float = 10.0) -> Optional[Li
             if r.status_code == 200:
                 return r.json()
             elif r.status_code == 401:
-                print(f"[SCRAPE] IGDB token expired (attempt {attempt+1}/{_MAX_TOKEN_REFRESH+1}), refreshing...")
+                print(f"[SCRAPE] IGDB token expired (attempt {attempt+1}/{config.TOKEN_RETRIES+1}), refreshing...")
                 # Invalidate the cached token
                 _REJECTED_TOKENS.add(token)
                 _IGDB_TOKEN_CACHE["access_token"] = None
@@ -408,11 +400,11 @@ def _igdb_query(endpoint: str, query: str, timeout: float = 10.0) -> Optional[Li
     return None
 
 
-def _format_igdb_image_url(image_id: str, size: str = IGDB_SCREENSHOT_SIZE) -> str:
+def _format_igdb_image_url(image_id: str, size: str = None) -> str:
     if not image_id:
         return ""
     image_id = image_id.split('.')[0]
-    return f"{IGDB_IMAGE_BASE_URL}/{size}/{image_id}.jpg"
+    return f"{IGDB_IMAGE_BASE_URL}/{size or IGDB_SCREENSHOT_SIZE}/{image_id}.jpg"
 
 
 # -------------------------
@@ -486,7 +478,9 @@ def find_candidates_for_title_igdb(title: str, max_candidates: int = 8) -> List[
     return candidates
 
 
-def get_igdb_id_from_title(title: str, auto_accept_score: int = 92) -> Optional[str]:
+def get_igdb_id_from_title(title: str, auto_accept_score: Optional[int] = None) -> Optional[str]:
+    if auto_accept_score is None:
+        auto_accept_score = config.AUTO_ACCEPT_SCORE
     if not title:
         return None
     candidates = find_candidates_for_title_igdb(title, max_candidates=5)
@@ -502,7 +496,9 @@ def get_igdb_id_from_title(title: str, auto_accept_score: int = 92) -> Optional[
         return None
 
 
-def igdb_scraper(title: str, auto_accept_score: int = 92, igdb_id: Optional[str] = None) -> Dict[str, Any]:
+def igdb_scraper(title: str, auto_accept_score: Optional[int] = None, igdb_id: Optional[str] = None) -> Dict[str, Any]:
+    if auto_accept_score is None:
+        auto_accept_score = config.AUTO_ACCEPT_SCORE
     print(f"[SCRAPE] igdb_scraper called with title='{title}', igdb_id={igdb_id}")
     if not title or len(title.strip()) < 2:
         return {"__error__": "Invalid title provided"}
@@ -770,10 +766,12 @@ def scrape_igdb_then_steam(
     igdb_id: Optional[str],
     title: str,
     primary_scraper_func: Callable = igdb_scraper,
-    auto_accept_score: int = 92,
+    auto_accept_score: Optional[int] = None,
     fetch_pcgw_save: bool = False,
     steam_app_id: Optional[str] = None
 ) -> Dict[str, Any]:
+    if auto_accept_score is None:
+        auto_accept_score = config.AUTO_ACCEPT_SCORE
 
     # --- NEW: normalise placeholder values coming from any caller ---
     def _clean_id(val):
@@ -848,10 +846,12 @@ def scrape_igdb_then_steam(
 def scrape_primary_then_igdb(
     app_id: Optional[str],
     title: str,
-    auto_accept_score: int = 92,
+    auto_accept_score: Optional[int] = None,
     fetch_pcgw_save: bool = False,
     igdb_id: Optional[str] = None
 ) -> Dict[str, Any]:
+    if auto_accept_score is None:
+        auto_accept_score = config.AUTO_ACCEPT_SCORE
     print(f"[SCRAPE] scrape_primary_then_igdb called: app_id={app_id}, title='{title}', igdb_id={igdb_id}")
     steam_metadata = {}
     try:
@@ -902,7 +902,7 @@ if __name__ == "__main__":
     parser.add_argument("title", help="Game title to scrape")
     parser.add_argument("--igdb-id", help="IGDB ID (skip search)")
     parser.add_argument("--app-id", help="Steam AppID (skip search)")
-    parser.add_argument("--auto-accept-score", type=int, default=92)
+    parser.add_argument("--auto-accept-score", type=int, default=None)
     parser.add_argument("--mode", choices=["igdb_first", "steam_first", "igdb_only", "steam_only"], default="igdb_first")
     args = parser.parse_args()
     print(f"\n{'='*60}\nTesting scraping for '{args.title}'\n{'='*60}")

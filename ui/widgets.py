@@ -3,7 +3,7 @@ from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QStyledItemDelegate, Q
 from PyQt5.QtCore import Qt, QTimer, QUrl, pyqtSignal, QSortFilterProxyModel, QEvent
 from PyQt5.QtGui import QColor, QPainter, QMovie, QPixmap, QDesktopServices, QStandardItemModel, QStandardItem, QPalette
 from PyQt5.QtMultimediaWidgets import QVideoWidget
-import config
+from core import config
 import re
 
 class AspectRatioWidget(QWidget):

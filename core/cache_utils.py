@@ -3,7 +3,7 @@ import hashlib
 import requests
 from pathlib import Path
 from urllib.parse import urlparse
-import config
+from core import config
 
 def _to_relative(path: Path) -> str:
     try:

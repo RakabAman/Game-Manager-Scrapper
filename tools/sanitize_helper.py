@@ -1,5 +1,5 @@
 # sanitize_helper.py
-from utils_sanitize import sanitize_original_title
+from tools.utils_sanitize import sanitize_original_title
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QStandardItem
 

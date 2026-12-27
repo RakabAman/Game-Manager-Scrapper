@@ -5,8 +5,8 @@ from PyQt5.QtWidgets import (
     QFileDialog, QCheckBox, QDialogButtonBox, QMessageBox
 )
 from PyQt5.QtCore import Qt
-from config import APP_STYLESHEET, AUTO_SANITIZE
-import drive_scanner
+from core.config import APP_STYLESHEET, AUTO_SANITIZE
+from tools import drive_scanner
 
 
 class ImportDialog(QDialog):
@@ -60,7 +60,7 @@ class ImportDialog(QDialog):
 
         try:
             if path.endswith(('.xlsx', '.xls')):
-                from import_export import import_excel
+                from core.import_export import import_excel
                 games, err = import_excel(path)
                 if err:
                     QMessageBox.critical(self, "Error", f"Failed to read Excel:\n{err}")
@@ -80,7 +80,7 @@ class ImportDialog(QDialog):
                 return
 
             elif path.endswith('.csv'):
-                from import_export import import_csv
+                from core.import_export import import_csv
                 games, err = import_csv(path)
                 if err:
                     QMessageBox.critical(self, "Error", f"Failed to read CSV:\n{err}")

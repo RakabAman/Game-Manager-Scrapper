@@ -1,6 +1,7 @@
 # game_manager.spec
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
 import sys
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
@@ -99,17 +100,18 @@ a = Analysis(
         'openpyxl',
         'fpdf',
         # ---- Custom UI modules (all three versions and helpers) ----
-        'gui_main_1',
-        'gui_main_2',
-        'gui_main_3',
-        'ui_header',
-        'ui_sidebar',
-        'ui_details_panel',
-        'widgets',
-        'image_display',
-        'trailer_player',
-        'settings_dialog',
-        'config',
+        'ui.gui_common',
+        'ui.gui_main_1',
+        'ui.gui_main_2',
+        'ui.gui_main_3',
+        'ui.ui_header',
+        'ui.ui_sidebar',
+        'ui.ui_details_panel',
+        'ui.widgets',
+        'ui.image_display',
+        'ui.trailer_player',
+        'ui.settings_dialog',
+        'core.config',
     ] + reportlab_hidden + pillow_hidden,
     hookspath=[],
     hooksconfig={},
@@ -137,7 +139,7 @@ exe = EXE(
     upx=True,                  # Use UPX if installed; set False if you don't have it
     upx_exclude=['vcruntime140.dll'],
     runtime_tmpdir=None,
-    console=False,              # Console window (show/hide controlled by config)
+    console=os.environ.get('GM_CONSOLE') == '1',   # build.bat ... debug
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
