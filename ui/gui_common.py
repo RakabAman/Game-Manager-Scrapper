@@ -4,6 +4,7 @@ A GUI that needs different behaviour defines the same method itself."""
 import os
 import time
 import base64
+import threading
 import hashlib
 import configparser
 from typing import List, Dict, Optional, Tuple
@@ -32,10 +33,177 @@ from core.import_export import load_from_sqlite
 from core.import_export import export_games_to_html
 from core.import_export import export_games_to_pdf
 from ui.match_dialog import MatchDialog
+from ui.widgets import CoverGridView
 from tools.utils_sanitize import sanitize_original_title
 
 
 class MainWindowCommon:
+    def _title_marks(self):
+        return "✅", "♥"
+
+    def _row_values(self, game):
+        """The text shown in each table column for one game."""
+        played_mark, fav_mark = self._title_marks()
+        values = []
+        # COLUMN_KEYS is {column number: field name}
+        for col, key in sorted(self.COLUMN_KEYS.items()):
+            if col == 0:
+                value = game.get("title", "")
+                if game.get("played"):
+                    value = f"{value} {played_mark}"
+                if game.get("fav"):
+                    value = f"{value} {fav_mark}"
+            elif key == "patch_version":
+                value = game.get("patch_version", "") or game.get("original_title_version", "")
+            elif key in ("screenshots", "trailers", "microtrailers_extra"):
+                many = game.get(key, [])
+                if isinstance(many, str):
+                    many = [many] if many else []
+                value = ", ".join(str(x) for x in many if x)
+            elif key in ("played", "fav"):
+                value = ""
+            else:
+                value = game.get(key, "")
+            values.append(str(value))
+        return values
+
+    def _new_row(self, game):
+        items = [QStandardItem(value) for value in self._row_values(game)]
+        items[0].setData(game, Qt.UserRole)
+        for col, key in ((self.COL_PLAYED, "played"), (self.COL_FAV, "fav")):
+            items[col].setCheckable(True)
+            items[col].setCheckState(Qt.Checked if game.get(key, False) else Qt.Unchecked)
+        for col, item in enumerate(items):
+            item.setEditable(col not in (self.COL_PLAYED, self.COL_FAV, self.COL_TITLE))
+        return items
+
+    def _update_row(self, row, game):
+        """Change only the cells that differ."""
+        for col, value in enumerate(self._row_values(game)):
+            item = self.model.item(row, col)
+            if item.text() != value:
+                item.setText(value)
+        first = self.model.item(row, 0)
+        if first.data(Qt.UserRole) != game:
+            first.setData(game, Qt.UserRole)
+        for col, key in ((self.COL_PLAYED, "played"), (self.COL_FAV, "fav")):
+            state = Qt.Checked if game.get(key, False) else Qt.Unchecked
+            if self.model.item(row, col).checkState() != state:
+                self.model.item(row, col).setCheckState(state)
+
+    def refresh_model(self):
+        shown = getattr(self, "_shown_games", None)
+        same = (shown is not None and len(shown) == len(self.games) == self.model.rowCount()
+                and all(a is b for a, b in zip(shown, self.games)))
+        self._suppress_model_change = True
+        try:
+            self.recompute_duplicates()
+            if same:   # same games in the same order: keep the rows
+                for row, game in enumerate(self.games):
+                    self._update_row(row, game)
+            else:
+                self.model.blockSignals(True)
+                self.model.setRowCount(0)
+                for game in self.games:
+                    self.model.appendRow(self._new_row(game))
+                self.model.blockSignals(False)
+            self._shown_games = list(self.games)
+        finally:
+            self._suppress_model_change = False
+        self.proxy.invalidate()
+        self._refresh_filter_options()
+        self.apply_filters()
+        self.table.viewport().update()
+        self.update_counters()
+
+    def _in_background(self, label, work):
+        """Run work() without freezing the window.
+        Returns (True, result), or (False, None) if the user pressed Cancel."""
+        box = {}
+
+        def run():
+            try:
+                box["value"] = work()
+            except Exception as e:
+                print(f"[BACKGROUND] {label}: {e}")
+
+        thread = threading.Thread(target=run, daemon=True)
+        dialog = QProgressDialog(label, "Cancel", 0, 0, self)
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.timeout.connect(
+            lambda: loop.quit() if dialog.wasCanceled() or not thread.is_alive() else None)
+        thread.start()
+        dialog.show()
+        timer.start(50)
+        loop.exec_()
+        timer.stop()
+        cancelled = dialog.wasCanceled()
+        dialog.close()
+        dialog.deleteLater()
+        return (False, None) if cancelled else (True, box.get("value"))
+
+    def apply_divider(self):
+        """Split table and details as set in Settings > Divider Percentage."""
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is None:   # called before the layout is built
+            return
+        total = sum(splitter.sizes()) or splitter.width()
+        first = round(total * config.DIVIDER_PERCENTAGE / 100)
+        splitter.setSizes([first, total - first])
+
+    def set_cover_grid(self, on):
+        """Switch between the table and the cover grid."""
+        if not hasattr(self, "_view_stack"):
+            if not on:
+                return
+            shown = self.table   # what the stack takes the place of
+            outer = self.table.parentWidget().parentWidget()
+            if isinstance(outer, QScrollArea) and outer.widget() is self.table:
+                shown = outer
+            parent = shown.parentWidget()
+            stack = QStackedWidget()
+            stack.setSizePolicy(shown.sizePolicy())
+            if isinstance(parent, QSplitter):
+                index, sizes = parent.indexOf(shown), parent.sizes()
+                parent.insertWidget(index, stack)
+                stack.addWidget(shown)
+                parent.setSizes(sizes)
+            else:
+                parent.layout().replaceWidget(shown, stack)
+                stack.addWidget(shown)
+            self._table_page = shown
+            self.cover_grid = CoverGridView(self)
+            stack.addWidget(self.cover_grid)
+            self._view_stack = stack
+        if on:
+            self.cover_grid.apply_preference()
+        self._view_stack.setCurrentWidget(self.cover_grid if on else self._table_page)
+
+    def _add_new_menu_items(self, view_menu=None, tools_menu=None):
+        if view_menu is not None:
+            grid = QAction("🖼️ Cover Grid", self)
+            grid.setCheckable(True)
+            grid.setShortcut("Ctrl+G")
+            grid.toggled.connect(self.set_cover_grid)
+            view_menu.addAction(grid)
+        if tools_menu is not None:
+            missing = QAction("♻️ Refresh Missing Data", self)
+            missing.triggered.connect(self.refresh_missing_data)
+            tools_menu.addAction(missing)
+            compare = QAction("⚖️ Compare Library with Folder...", self)
+            compare.triggered.connect(self.compare_library_with_folder)
+            tools_menu.addAction(compare)
+
+    def compare_library_with_folder(self):
+        from tools.drive_scanner import compare_library_with_folder
+        compare_library_with_folder(self)
+
+    def refresh_missing_data(self):
+        self.scrape_coord.refresh_missing()
+
     def set_cancel_button_visible(self, visible: bool):
         """Show/hide the cancel button (used by DownloadManager)."""
         if hasattr(self, 'cancel_scrape_btn'):
@@ -385,7 +553,8 @@ class MainWindowCommon:
     def scrape_selected_games(self):
         rows = self._selected_source_rows()
         for row in rows:
-            self.run_match_dialog_for_row(row)
+            if self.run_match_dialog_for_row(row) is False:
+                break   # Cancel stops the remaining games too
         self.refresh_model()
 
     def edit_selected_game(self):
@@ -717,7 +886,7 @@ class MainWindowCommon:
 
         columns = []
         for key in canonical_keys:
-            if key in selected_keys:
+            if key == "title" or key in selected_keys:  # Title is always exported
                 header = cfg.get("ExportColumns", f"header_{key}", fallback=default_headers.get(key, key.replace("_", " ").title()))
                 width = cfg.getint("ExportColumns", f"width_{key}", fallback=default_widths.get(key, 5))
                 columns.append({"key": key, "header": header, "width": width})
@@ -953,13 +1122,13 @@ class MainWindowCommon:
             "original_title": game.get("original_title", ""),
             "description": game.get("description", "")
         }
-        try:
-            candidates = scraping.find_candidates_for_title_igdb(
-                original_item["title"] or original_item["original_title"],
-                max_candidates=12
-            )
-        except Exception:
-            candidates = []
+        title = original_item["title"] or original_item["original_title"]
+        go_on, candidates = self._in_background(
+            f"Searching for {title}...",
+            lambda: scraping.find_candidates_for_title_igdb(title, max_candidates=12))
+        if not go_on:
+            return False
+        candidates = candidates or []
         dlg = MatchDialog(original_item, candidates, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             result_data = dlg.result_dict or {}
@@ -977,12 +1146,16 @@ class MainWindowCommon:
             selected_app_id = result_data.get('app_id')
             overwrite = result_data.get('overwrite', False)
 
-            meta = scraping.scrape_igdb_then_steam(
-                igdb_id=selected_igdb_id,
-                title=manual_title or game.get('title', ''),
-                auto_accept_score=config.AUTO_ACCEPT_SCORE,
-                steam_app_id=selected_app_id
-            )
+            wanted = manual_title or game.get('title', '')
+            go_on, meta = self._in_background(
+                f"Getting details for {wanted}...",
+                lambda: scraping.scrape_igdb_then_steam(
+                    igdb_id=selected_igdb_id,
+                    title=wanted,
+                    auto_accept_score=config.AUTO_ACCEPT_SCORE,
+                    steam_app_id=selected_app_id))
+            if not go_on:
+                return False
 
             if meta and "__candidates__" not in meta:
                 merge_and_apply_metadata(
@@ -1204,6 +1377,7 @@ class MainWindowCommon:
         download_action.setShortcut("F6")
         download_action.triggered.connect(self.download_all_screenshots)
         tools_menu.addAction(download_action)
+        self._add_new_menu_items(tools_menu=tools_menu)
 
         tools_menu.addSeparator()
         sanitize_tool = QAction("🧹 Sanitize Titles", self)
@@ -1226,6 +1400,7 @@ class MainWindowCommon:
         refresh_action.setShortcut("F5")
         refresh_action.triggered.connect(self.refresh_model)
         view_menu.addAction(refresh_action)
+        self._add_new_menu_items(view_menu=view_menu)
         view_menu.addSeparator()
         show_columns = view_menu.addMenu("📋 Show Columns")
         for col in range(self.model.columnCount()):

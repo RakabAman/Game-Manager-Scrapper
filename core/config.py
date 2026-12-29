@@ -192,6 +192,8 @@ DEFAULT_CONFIG = {
     "Export": {
         "description_lines": "4",
         "export_thumbnails": "false",
+        "html_style": "modern",
+        "html_cover_mode": "link",
         "export_thumbnail_width": "32",
         "export_thumbnail_height": "32",
         "col_title": "15",
@@ -332,6 +334,21 @@ def _load_config():
 _CONFIG = _load_config()
 
 
+_reported = set()
+
+
+def log_ignored():
+    """Record an error that the caller deliberately carries on from.
+    Each place is logged once, so a repeating error cannot flood the log."""
+    kind, error, trace = sys.exc_info()
+    if kind is None:
+        return
+    where = (trace.tb_frame.f_code.co_filename, trace.tb_lineno)
+    if where not in _reported:
+        _reported.add(where)
+        print(f"[IGNORED] {os.path.basename(where[0])}:{where[1]} {kind.__name__}: {error}")
+
+
 def _read_limits():
     """Timeouts, snapshot and sidebar settings (defaults are in DEFAULT_CONFIG)."""
     global IMAGE_TIMEOUT, DOWNLOAD_TIMEOUT, PREVIEW_TIMEOUT, IGDB_TIMEOUT, TOKEN_RETRIES
@@ -407,12 +424,12 @@ def _get_theme_int(key: str, fallback: int) -> int:
         try:
             return _CONFIG.getint(theme_section, key)
         except ValueError:
-            pass
+            log_ignored()
     if _CONFIG.has_option("UI", key):
         try:
             return _CONFIG.getint("UI", key)
         except ValueError:
-            pass
+            log_ignored()
     return fallback
 
 
@@ -544,6 +561,8 @@ EMULATOR_TOKENS = [x.strip() for x in _CONFIG.get("Sanitize", "emulator_tokens")
 MODE_KEYWORDS = json.loads(_CONFIG.get("Sanitize", "mode_keywords"))
 
 # Export
+EXPORT_HTML_STYLE = _CONFIG.get("Export", "html_style", fallback="modern").strip().lower()
+EXPORT_HTML_COVER_MODE = _CONFIG.get("Export", "html_cover_mode", fallback="link").strip().lower()
 EXPORT_DESC_LINES = _CONFIG.getint("Export", "description_lines")
 EXPORT_THUMBNAILS = _CONFIG.getboolean("Export", "export_thumbnails", fallback=False)
 EXPORT_THUMBNAIL_WIDTH = _CONFIG.getint("Export", "export_thumbnail_width", fallback=32)
@@ -1031,6 +1050,7 @@ def apply_application_palette(app):
 # ----------------------------------------------------------------------
 def reload_config():
     """Reload configuration from disk and update module variables."""
+    global COVER_ART_PREFERENCE
     global _CONFIG, UI_VERSION, STALL_TIMEOUT, CHUNK_SIZE, CACHE_MIN_KB, CACHE_MAX_KB
     global DIVIDER_PERCENTAGE, DEFAULT_DATABASE, AUTO_SAVE, AUTO_SAVE_INTERVAL, AUTO_SAVE_PATH
     global AUTO_CACHE, AUTO_SANITIZE, SHOW_CONSOLE, SHOW_THUMBNAILS_IN_DETAILS
@@ -1044,6 +1064,7 @@ def reload_config():
     global REPACK_LIST, EDITION_TOKENS, EMULATOR_TOKENS, MODE_KEYWORDS
     global EXPORT_DESC_LINES, EXPORT_COL_TITLE, EXPORT_COL_STEAM, EXPORT_COL_IGDB
     global EXPORT_THUMBNAILS, EXPORT_THUMBNAIL_WIDTH, EXPORT_THUMBNAIL_HEIGHT
+    global EXPORT_HTML_STYLE, EXPORT_HTML_COVER_MODE
     global EXPORT_COL_GENRE, EXPORT_COL_THEME, EXPORT_COL_DESC, EXPORT_COL_MODE
     global EXPORT_COL_DRIVE, EXPORT_COL_ORIGINAL, EXPORT_COL_RESOURCES, EXPORT_PDF_PAGE_SIZE
     global DRIVE_TOKENS, DRIVE_NUMBER_PATTERN, ARTBOX_NAME, TRAILER_NAME
@@ -1218,6 +1239,8 @@ def reload_config():
     MODE_KEYWORDS = json.loads(_CONFIG.get("Sanitize", "mode_keywords"))
 
     # Export
+    EXPORT_HTML_STYLE = _CONFIG.get("Export", "html_style", fallback="modern").strip().lower()
+    EXPORT_HTML_COVER_MODE = _CONFIG.get("Export", "html_cover_mode", fallback="link").strip().lower()
     EXPORT_DESC_LINES = _CONFIG.getint("Export", "description_lines")
     EXPORT_THUMBNAILS = _CONFIG.getboolean("Export", "export_thumbnails", fallback=False)
     EXPORT_THUMBNAIL_WIDTH = _CONFIG.getint("Export", "export_thumbnail_width", fallback=32)

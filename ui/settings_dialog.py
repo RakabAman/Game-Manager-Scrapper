@@ -954,7 +954,7 @@ class SettingsDialog(QDialog):
         try:
             self.highlight_desaturate_spin.setValue(int(float(default_desat)))
         except (ValueError, TypeError):
-            pass
+            config.log_ignored()
         QMessageBox.information(self, "Reset", "Active theme colours have been reset to the application defaults.")
 
     # ------------------------------------------------------------------
@@ -1057,7 +1057,7 @@ class SettingsDialog(QDialog):
                 self.config.set(section, "highlight_desaturate_percent", str(desat_val))
                 self.highlight_desaturate_spin.setValue(desat_val)
             except (ValueError, TypeError):
-                pass
+                config.log_ignored()
 
         QMessageBox.information(self, "Theme applied",
             f"Colours from '{theme_name}' have been copied to the active theme pickers.\n"
@@ -1151,10 +1151,26 @@ class SettingsDialog(QDialog):
         self.desc_lines.setToolTip("Number of description lines to include in PDF/HTML exports.")
         common_layout.addRow("Description Lines:", self.desc_lines)
 
-        self.export_thumbnails_cb = QCheckBox("Include cover thumbnails in Title column (HTML)")
+        self.html_style_combo = QComboBox()
+        self.html_style_combo.addItem("Modern", "modern")
+        self.html_style_combo.addItem("Classic", "classic")
+        self.html_style_combo.setCurrentIndex(max(0, self.html_style_combo.findData(
+            self.config.get("Export", "html_style", fallback="modern").lower())))
+        common_layout.addRow("HTML export style:", self.html_style_combo)
+
+        self.embed_covers_cb = QCheckBox("Embed cached covers")
+        self.embed_covers_cb.setChecked(
+            self.config.get("Export", "html_cover_mode", fallback="link").lower() == "embed")
+        self.embed_covers_cb.setToolTip("Off: covers are online links. On: cached covers are stored in the "
+                                        "HTML file. Applies to Modern and Classic.")
+        self.export_thumbnails_cb = QCheckBox("Show thumbnails in table")
         self.export_thumbnails_cb.setChecked(self.config.getboolean("Export","export_thumbnails", fallback=False))
-        self.export_thumbnails_cb.setToolTip("If checked, the HTML export will embed small cover thumbnails next to each game title.")
-        common_layout.addRow(self.export_thumbnails_cb)
+        self.export_thumbnails_cb.setToolTip("If checked, the HTML export will show small cover thumbnails next to each game title.")
+        cover_layout = QHBoxLayout()
+        cover_layout.addWidget(self.export_thumbnails_cb)
+        cover_layout.addWidget(self.embed_covers_cb)
+        cover_layout.addStretch()
+        common_layout.addRow("Cover images:", cover_layout)
 
         size_layout = QHBoxLayout()
         self.thumbnail_width_spin = QSpinBox()
@@ -1209,6 +1225,10 @@ class SettingsDialog(QDialog):
             cb.setChecked(key in selected_keys)
             cb.setMinimumWidth(150)
             cb.setToolTip(f"Include '{default_header}' column in export.")
+            if key == "title":
+                cb.setChecked(True)
+                cb.setEnabled(False)
+                cb.setToolTip("Title is always included.")
             width_spin = QSpinBox()
             width_spin.setRange(1,50)
             width_spin.setValue(self.config.getint("ExportColumns", f"width_{key}", fallback=8 if key=="description" else 5))
@@ -1387,6 +1407,8 @@ class SettingsDialog(QDialog):
 
             # ---- Export ----
             self.config.set("Export", "description_lines", str(self.desc_lines.value()))
+            self.config.set("Export", "html_style", self.html_style_combo.currentData())
+            self.config.set("Export", "html_cover_mode", "embed" if self.embed_covers_cb.isChecked() else "link")
             self.config.set("Export", "export_thumbnails", str(self.export_thumbnails_cb.isChecked()))
             self.config.set("Export", "export_thumbnail_width", str(self.thumbnail_width_spin.value()))
             self.config.set("Export", "export_thumbnail_height", str(self.thumbnail_height_spin.value()))

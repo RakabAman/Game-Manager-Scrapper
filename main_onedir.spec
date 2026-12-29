@@ -66,7 +66,6 @@ pillow_datas = collect_data_files('PIL')
 excluded_modules = [
     'tkinter',
     'matplotlib',
-    'numpy',
     'scipy',
     'pandas.tests',
     'openpyxl.tests',
@@ -138,6 +137,7 @@ a = Analysis(
         'ui.trailer_player',
         'ui.settings_dialog',
         'core.config',
+        'core.html_export_modern',
     ] + reportlab_hidden + pillow_hidden,
     hookspath=[],
     hooksconfig={},

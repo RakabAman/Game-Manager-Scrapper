@@ -219,29 +219,6 @@ def _resolve_cover_art_cache_path(game: Dict) -> Optional[str]:
         print(f"Thumbnail: could not resolve cover art for '{game.get('title','?')}': {e}")
         return None
 
-def _get_thumbnail_data_uri(game: Dict) -> str:
-    """Return a data URI for the cover thumbnail, or empty string if not available."""
-    # 1. Check the actual local cache (handles coverart.<ext> AND the
-    #    hash-named case, unlike the old hardcoded "coverart.jpg" check).
-    cover_path = _resolve_cover_art_cache_path(game)
-    if cover_path:
-        try:
-            suffix = Path(cover_path).suffix.lower().lstrip(".")
-            mime = "jpeg" if suffix in ("jpg", "jpeg") else suffix
-            with open(cover_path, "rb") as f:
-                img_data = base64.b64encode(f.read()).decode('utf-8')
-            return f"data:image/{mime};base64,{img_data}"
-        except Exception:
-            pass
-
-    # 2. Try remote cover_url (only reached if truly not cached locally)
-    cover_url = game.get("cover_url", "")
-    if cover_url:
-        return cover_url  # external URL – will need internet
-
-    # 3. Placeholder (empty grey square)
-    return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23cccccc'/%3E%3C/svg%3E"
-
 def _pdf_thumbnail_path(game: Dict) -> Optional[str]:
     """Return a local image file path usable by reportlab's Image flowable,
     or None if no cached cover art exists. Deliberately does not fetch
@@ -722,7 +699,7 @@ def prune_game_cache_dir(game: Dict, keep: int = 8, cache_base: Optional[str] = 
         try:
             old.unlink()
         except:
-            pass
+            config.log_ignored()
 
 def save_image_bytes(game: Dict, url: str, data: bytes, cache_base: Optional[str] = None) -> Optional[str]:
     try:
@@ -994,7 +971,7 @@ def _export_games_to_pdf_reportlab(path: str, games: List[Dict], title: Optional
                             rating_num = float(rating)
                             title_text = f"{title_text} ★{rating_num:.1f}"
                         except:
-                            pass
+                            config.log_ignored()
                     escaped_title = html.escape(title_text)
                     cover_url = game.get("cover_url", "")
                     if cover_url:
@@ -1056,7 +1033,7 @@ def _export_games_to_pdf_reportlab(path: str, games: List[Dict], title: Optional
                         try:
                             value = f"{float(value):.1f}"
                         except:
-                            pass
+                            config.log_ignored()
                     elif isinstance(value, list):
                         value = ", ".join(str(v) for v in value if v)
                     elif isinstance(value, bool):
@@ -1135,10 +1112,66 @@ def _export_games_to_pdf_reportlab(path: str, games: List[Dict], title: Optional
         return f"ReportLab PDF export error: {str(e)}"
 
   
+DEFAULT_HTML_COLUMNS = [
+    {"key": "title", "header": "Title", "width": 10},
+    {"key": "app_id", "header": "Steam ID", "width": 5},
+    {"key": "igdb_id", "header": "IGDB ID", "width": 5},
+    {"key": "release_date", "header": "Rel Date", "width": 4},
+    {"key": "description", "header": "Description", "width": 25},
+    {"key": "game_modes", "header": "Modes", "width": 6},
+    {"key": "genres", "header": "Genres", "width": 8},
+    {"key": "themes", "header": "Themes", "width": 5},
+    {"key": "player_perspective", "header": "Perspective", "width": 5},
+    {"key": "developer", "header": "Developer", "width": 5},
+    {"key": "publisher", "header": "Publisher", "width": 5},
+    {"key": "game_drive", "header": "Drive", "width": 5},
+    {"key": "scene_repack", "header": "Scene/Repack", "width": 5},
+    {"key": "original_title", "header": "Original Title", "width": 10},
+    {"key": "resources", "header": "Resources", "width": 10},
+    {"key": "links", "header": "External Links", "width": 5},
+    {"key": "savegame_location", "header": "Savegame Locations", "width": 5},
+]
+
+
+def _web_url(value) -> str:
+    """The value if it is an http(s) link, else ''. Keeps local paths out."""
+    url = str(value or "").strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    return url if re.match(r"(?i)https?://[^/\s]", url) else ""
+
+
+def _savegame_locations(game: Dict) -> List[str]:
+    """Scraping stores 'savegame_locations'; imports store 'savegame_location'."""
+    value = game.get("savegame_location") or game.get("savegame_locations") or []
+    if isinstance(value, str):
+        value = value.split("|")
+    return [str(v).strip() for v in value if str(v).strip()]
+
+
 def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = None,
                          open_after: bool = False, description_lines: int = 4,
                          columns: Optional[List[Dict]] = None) -> Optional[str]:
+    """HTML export in the style chosen in Settings."""
+    # Version and rating are always shown inside the Title, never as columns
+    if columns:
+        columns = [c for c in columns if c["key"] not in ("patch_version", "user_rating")]
+    if config.EXPORT_HTML_STYLE == "classic":
+        export = _export_games_to_html_classic
+    else:
+        from core.html_export_modern import export_games_to_html as export
+    return export(path, games, title, open_after, description_lines, columns)
+
+
+_NO_COVER = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E"
+             "%3Crect width='32' height='32' fill='%23cccccc'/%3E%3C/svg%3E")
+
+
+def _export_games_to_html_classic(path: str, games: List[Dict], title: Optional[str] = None,
+                         open_after: bool = False, description_lines: int = 4,
+                         columns: Optional[List[Dict]] = None) -> Optional[str]:
     try:
+        from core.html_export_modern import cover_source, cover_urls  # same covers in both styles
         total = len(games)
         played = sum(1 for g in games if g.get("played"))
         remaining = total - played
@@ -1147,27 +1180,7 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
         link_opts = _get_link_options()
 
         if not columns:
-            columns = [
-                {"key": "title", "header": "Title", "width": 10},
-                {"key": "app_id", "header": "Steam ID", "width": 5},
-                {"key": "igdb_id", "header": "IGDB ID", "width": 5},
-                {"key": "patch_version", "header": "Ver", "width": 4},
-                {"key": "release_date", "header": "Rel Date", "width": 4},
-                {"key": "description", "header": "Description", "width": 25},
-                {"key": "game_modes", "header": "Modes", "width": 6},
-                {"key": "genres", "header": "Genres", "width": 8},
-                {"key": "themes", "header": "Themes", "width": 5},
-                {"key": "user_rating", "header": "Rating", "width": 3},
-                {"key": "player_perspective", "header": "Perspective", "width": 5},
-                {"key": "developer", "header": "Developer", "width": 5},
-                {"key": "publisher", "header": "Publisher", "width": 5},
-                {"key": "game_drive", "header": "Drive", "width": 5},
-                {"key": "scene_repack", "header": "Scene/Repack", "width": 5},
-                {"key": "original_title", "header": "Original Title", "width": 10},
-                {"key": "resources", "header": "Resources", "width": 10},
-                {"key": "links", "header": "External Links", "width": 5},
-                {"key": "savegame_location", "header": "Savegame Locations", "width": 5},
-            ]
+            columns = DEFAULT_HTML_COLUMNS
 
         total_user_pct = sum(col["width"] for col in columns)
         norm_factors = [(col["width"] / total_user_pct) * 0.97 for col in columns]
@@ -1198,16 +1211,14 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
             for col_idx, col in enumerate(columns):
                 key = col["key"]
                 cell_content = ""
-                tooltip = ""
 
                 # --- RESOURCES ---
                 if key == "resources":
-                    screenshots = list(game.get("screenshots", []) or []) + list(game.get("image_cache_paths", []) or [])
+                    screenshots = [u for u in (_web_url(s) for s in game.get("screenshots") or []) if u]
                     html_parts = []
                     if screenshots:
-                        ss_links = [f'<a href="{html.escape(u)}" target="_blank">[{i}]</a>' for i, u in enumerate(screenshots[:5], 1) if u]
-                        if ss_links:
-                            html_parts.append(f'<div><strong>SS:</strong> {" ".join(ss_links)}</div>')
+                        ss_links = [f'<a href="{html.escape(u)}" target="_blank">[{i}]</a>' for i, u in enumerate(screenshots[:5], 1)]
+                        html_parts.append(f'<div><strong>SS:</strong> {" ".join(ss_links)}</div>')
                     trailers_raw = game.get("trailers") or game.get("igdb_trailers") or ""
                     tt_links = []
                     if isinstance(trailers_raw, str):
@@ -1216,12 +1227,13 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
                         trailer_list = trailers_raw
                     else:
                         trailer_list = []
+                    trailer_list = [u for u in (_web_url(t) for t in trailer_list) if u]
                     for i, u in enumerate(trailer_list, 1):
                         if u:
                             tt_links.append(f'<a href="{html.escape(u)}" target="_blank">[{i}]</a>')
                     if tt_links:
                         html_parts.append(f'<div><strong>TT:</strong> {" ".join(tt_links)}</div>')
-                    microtrailer_url = game.get("trailer_webm")
+                    microtrailer_url = _web_url(game.get("trailer_webm"))
                     if microtrailer_url:
                         html_parts.append(f'<div><strong>MT:</strong> <a href="{html.escape(microtrailer_url)}" target="_blank">[1]</a></div>')
                     cell_content = "".join(html_parts) if html_parts else '<span style="color:#f39c12;font-style:italic;">None</span>'
@@ -1263,14 +1275,14 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
                             rating_num = float(rating)
                             title_text = f"{title_text} ★{rating_num:.1f}"
                         except:
-                            pass
+                            config.log_ignored()
                     img_tag = ""
                     if config.EXPORT_THUMBNAILS:
-                        thumb_uri = _get_thumbnail_data_uri(game)
+                        thumb_uri = html.escape(cover_source(game, config.EXPORT_HTML_COVER_MODE) or _NO_COVER)
                         w = config.EXPORT_THUMBNAIL_WIDTH
                         h = config.EXPORT_THUMBNAIL_HEIGHT
                         img_tag = f'<img src="{thumb_uri}" width="{w}" height="{h}" style="vertical-align: middle; margin-right: 6px;" loading="lazy">'
-                    cover_url = game.get("cover_url", "")
+                    cover_url = next((u for u in cover_urls(game) if u), "")
                     if cover_url:
                         cell_content = f'<a href="{html.escape(cover_url)}" target="_blank">{img_tag}{html.escape(title_text)}</a>'
                     else:
@@ -1283,42 +1295,16 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
 
                 # --- Other columns (all text columns) ---
                 else:
-                    # Get raw value (for tooltip)
-                    raw_val = game.get(key, "")
-                    # Convert lists to comma‑separated string
-                    if isinstance(raw_val, list):
-                        raw_str = ", ".join(str(v) for v in raw_val if v)
-                    else:
-                        raw_str = str(raw_val)
-
-                    value = raw_val  # start with raw for processing
-
-                    # Track if we truncate
-                    truncated = False
-
-                    # Truncate textual columns to fill description_lines
-                    textual_keys = {"title","description","genres","themes","developer","publisher",
-                                    "game_modes","original_title","original_title_base","original_notes",
-                                    "scene_repack","player_perspective","release_date","game_drive"}
-                    if key in textual_keys and value:
-                        table_width_px = 1200
-                        avg_char_width = 7.8
-                        safety_margin = 1.0
-                        fill_factor = 1.80
-                        width_pct = norm_factors[col_idx] * 100
-                        col_width_px = (width_pct / 100) * table_width_px
-                        chars_per_line = int((col_width_px / avg_char_width) * safety_margin)
-                        max_chars = int(chars_per_line * description_lines * fill_factor)
-                        if isinstance(value, str) and len(value) > max_chars:
-                            value = value[:max_chars] + "…"
-                            truncated = True
+                    value = game.get(key, "")
+                    if key == "savegame_location":
+                        value = _savegame_locations(game)
 
                     # Format special values
                     if key == "user_rating" and value:
                         try:
                             value = f"{float(value):.1f}"
                         except:
-                            pass
+                            config.log_ignored()
                     if isinstance(value, list):
                         value = ", ".join(str(v) for v in value if v)
                     # Escape for HTML
@@ -1338,16 +1324,12 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
                     else:
                         cell_content = value
 
-                    # If truncated, set tooltip to the raw (un‑truncated) string
-                    if truncated:
-                        tooltip = html.escape(raw_str)
+                    if key not in ("app_id", "igdb_id", "user_rating"):
+                        cell_content = f'<div class="clamp">{cell_content}</div>'
 
                 # Build the <td> with optional tooltip
                 td_style = f"height:{row_height_px}px; overflow:hidden; padding:6px; border-bottom:1px solid #dee2e6; vertical-align:top; word-wrap:break-word;"
-                if tooltip:
-                    row_cells.append(f'<td style="{td_style}" title="{tooltip}">{cell_content}</td>')
-                else:
-                    row_cells.append(f'<td style="{td_style}">{cell_content}</td>')
+                row_cells.append(f'<td style="{td_style}">{cell_content}</td>')
 
             rows.append(f'<tr style="background-color: {bg_color};"><td>{idx}</td>{''.join(row_cells)}</tr>')
 
@@ -1391,6 +1373,12 @@ def export_games_to_html(path: str, games: List[Dict], title: Optional[str] = No
             border-bottom: 1px solid #e9ecef;
             vertical-align: top;
             word-break: break-word;
+        }}
+        .clamp {{
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: {description_lines};
+            overflow: hidden;
         }}
         th {{
             background-color: #f2f4f8;
@@ -1608,7 +1596,7 @@ def export_games_to_excel(path: str, games: List[Dict]) -> Optional[str]:
                         if len(str(cell.value)) > max_len:
                             max_len = len(str(cell.value))
                     except:
-                        pass
+                        config.log_ignored()
                 adjusted = min(max_len + 2, 50)
                 worksheet.column_dimensions[col_letter].width = adjusted
         return None
